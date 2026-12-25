@@ -1,2 +1,0 @@
-[console_scripts]
-sstvmax-cli = sstvmax.cli:main
