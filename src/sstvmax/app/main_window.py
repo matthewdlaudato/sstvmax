@@ -34,6 +34,20 @@ from .workers import RxWorker, TxWorker
 
 IMAGE_FILTER = "Images (*.png *.jpg *.jpeg *.webp *.bmp *.gif *.tif *.tiff)"
 TUNE_SECONDS = 10
+TUNE_TONES_HZ = [1200, 1500, 1900, 2300]       # sync, black, mid, white: what a picture uses
+TUNE_STEP_S = 0.25
+LEVEL_MIN_DB = -60.0
+
+
+def tune_signal(gain: float, rate: int = AUDIO_RATE, seconds: float = TUNE_SECONDS) -> np.ndarray:
+    """Step through the tones a picture uses (phase-continuous), so the ALC reads
+    the same during Tune as during a real transmission."""
+    per = int(TUNE_STEP_S * rate)
+    n = int(seconds * rate)
+    idx = (np.arange(n) // per) % len(TUNE_TONES_HZ)
+    f = np.array(TUNE_TONES_HZ, float)[idx]
+    phase = 2 * np.pi * np.cumsum(f) / rate
+    return (gain * np.sin(phase)).astype(np.float32)
 SSTV_FREQS = ["14.230", "14.233", "7.171", "7.173", "3.845", "3.730",
               "21.340", "28.680", "145.500"]
 
@@ -325,19 +339,24 @@ class MainWindow(QMainWindow):
         self.ed_bottom.textEdited.connect(self._overlay_edited)
 
 
+        # TX level in dB (slider units are 0.5 dB) so the low end has fine control
         self.sl_gain = QSlider(Qt.Orientation.Horizontal)
-        self.sl_gain.setRange(1, 100)
-        self.sl_gain.setValue(int(self.settings.value("tx/gain", 50)))
-        self.sl_gain.setToolTip("Set this so the radio's ALC barely moves while sending “Tune”")
+        self.sl_gain.setRange(int(LEVEL_MIN_DB * 2), 0)
+        self.sl_gain.setSingleStep(1)
+        self.sl_gain.setPageStep(6)
+        self.sl_gain.setValue(int(round(self._saved_level_db() * 2)))
+        self.sl_gain.setToolTip("Transmit audio level. Press Tune and set this so the radio's ALC "
+                                "barely moves. Arrow keys step 0.5 dB.")
         self.lb_gain = QLabel()
+        self.lb_gain.setMinimumWidth(52)
         self.sl_gain.valueChanged.connect(self._gain_changed)
         self._gain_changed(self.sl_gain.value())
         self.sl_gain.setMinimumWidth(60)
 
         row = QHBoxLayout()
         self.b_tune = QPushButton("Tune")
-        self.b_tune.setToolTip(f"Key the radio and send a steady {TUNE_SECONDS} s tone, "
-                               "to set the TX audio level")
+        self.b_tune.setToolTip(f"Key the radio for {TUNE_SECONDS} s, stepping through the tones a "
+                               "picture uses (1200–2300 Hz), to set the TX audio level")
         self.b_tune.clicked.connect(self.tune)
         self.b_tx = QPushButton("Transmit")
         self.b_tx.setStyleSheet("font-weight:bold; padding:6px 18px;")
@@ -781,12 +800,22 @@ class MainWindow(QMainWindow):
         self.fit_image = fit_to_frame(self.source_image, m.width, m.height, self.cb_fit.currentData())
         self._update_overlay()
 
+    def _saved_level_db(self) -> float:
+        db = self.settings.value("tx/level_db")
+        if db is not None:
+            return float(db)
+        old = self.settings.value("tx/gain")            # v0.3.x and earlier: 1..100 %
+        if old is not None:
+            return max(LEVEL_MIN_DB, round(2 * 20 * np.log10(max(1, int(old)) / 100)) / 2)
+        return -10.0
+
     def _gain_changed(self, v):
-        self.lb_gain.setText(f"{v}%")
-        self.settings.setValue("tx/gain", v)
+        db = v / 2
+        self.lb_gain.setText(f"{db:.1f} dB")
+        self.settings.setValue("tx/level_db", db)
 
     def _gain(self) -> float:
-        return self.sl_gain.value() / 100.0
+        return float(10 ** (self.sl_gain.value() / 2 / 20))
 
     def transmit(self):
         if self.tx_image is None:
@@ -808,9 +837,8 @@ class MainWindow(QMainWindow):
         if not self._check_frequency():
             return
         self._scan_timing = None                   # no progress line for a tone
-        t = np.arange(TUNE_SECONDS * AUDIO_RATE) / AUDIO_RATE
-        audio = (self._gain() * np.sin(2 * np.pi * 1900 * t)).astype(np.float32)
-        self._start_tx(audio, "Tuning: steady 1900 Hz tone")
+        audio = tune_signal(self._gain())
+        self._start_tx(audio, "Tuning: stepping through the SSTV tones")
 
     def _start_tx(self, audio, what: str):
         if self.tx is not None:
