@@ -24,6 +24,7 @@ class ImageView(QLabel):
     def __init__(self, placeholder: str = ""):
         super().__init__()
         self._pix: QPixmap | None = None
+        self._scan: float | None = None       # 0..1 down the picture, or None
         self.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.setMinimumSize(160, 120)
         self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
@@ -34,9 +35,30 @@ class ImageView(QLabel):
         self._pix = pil_to_qpixmap(img) if img is not None else None
         self._rescale()
 
+    def set_scan_line(self, frac: float | None):
+        """Show a moving line (transmit progress); the part below it is dimmed."""
+        self._scan = None if frac is None else min(1.0, max(0.0, frac))
+        self.update()
+
     def resizeEvent(self, e):
         super().resizeEvent(e)
         self._rescale()
+
+    def paintEvent(self, e):
+        super().paintEvent(e)
+        pm = self.pixmap()
+        if self._scan is None or pm is None or pm.isNull():
+            return
+        # where the scaled picture sits inside the label (centred)
+        w, h = pm.width() / pm.devicePixelRatio(), pm.height() / pm.devicePixelRatio()
+        x0 = (self.width() - w) / 2
+        y0 = (self.height() - h) / 2
+        y = y0 + h * self._scan
+        p = QPainter(self)
+        p.fillRect(QRectF(x0, y, w, y0 + h - y), QColor(0, 0, 0, 110))
+        p.setPen(QPen(QColor(255, 60, 60), 2))
+        p.drawLine(int(x0), int(y), int(x0 + w), int(y))
+        p.end()
 
     def _rescale(self):
         if self._pix is None:

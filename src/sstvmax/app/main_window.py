@@ -8,7 +8,9 @@ from pathlib import Path
 
 import numpy as np
 from PIL import Image
-from PySide6.QtCore import QSettings, QSize, QStandardPaths, Qt, QUrl
+import time
+
+from PySide6.QtCore import QSettings, QSize, QStandardPaths, Qt, QTimer, QUrl
 from PySide6.QtGui import QDesktopServices, QIcon
 from PySide6.QtWidgets import (QComboBox, QDialog, QDialogButtonBox, QFileDialog,
                                QFormLayout, QGridLayout, QGroupBox,
@@ -19,6 +21,7 @@ from scipy.io import wavfile
 
 from .. import __version__
 from ..dsp import MODES, encode
+from ..dsp.encoder import vis_tones
 from ..imaging import fit_to_frame
 from ..license import CLASSES, can_transmit, listen_only
 from ..logbook import Qso, append_qso, band_for, parse_mhz
@@ -119,6 +122,11 @@ class MainWindow(QMainWindow):
         self.fit_image: Image.Image | None = None    # picture cropped/fitted to the mode
         self.tx_image: Image.Image | None = None     # ...with the text overlay
         self.qso_start: datetime | None = None
+        self._scan_timer = QTimer(self)               # moves the transmit progress line
+        self._scan_timer.setInterval(33)
+        self._scan_timer.timeout.connect(self._update_scan_line)
+        self._scan_timing = None                       # (start, vis_s, line_s, height)
+        self._play_start: float | None = None
 
         central = QWidget()
         root = QVBoxLayout(central)
@@ -790,12 +798,16 @@ class MainWindow(QMainWindow):
             return
         if not self._check_frequency():
             return
-        audio = encode(self.tx_image, self.tx_mode, AUDIO_RATE, gain=self._gain())
-        self._start_tx(audio, f"Transmitting {self.tx_mode.name}")
+        m = self.tx_mode
+        audio = encode(self.tx_image, m, AUDIO_RATE, gain=self._gain())
+        vis_s = (sum(ms for _, ms in vis_tones(m.vis)) + m.preamble_ms) / 1000.0
+        self._scan_timing = (vis_s, m.line_ms / 1000.0, m.height)
+        self._start_tx(audio, f"Transmitting {m.name}")
 
     def tune(self):
         if not self._check_frequency():
             return
+        self._scan_timing = None                   # no progress line for a tone
         t = np.arange(TUNE_SECONDS * AUDIO_RATE) / AUDIO_RATE
         audio = (self._gain() * np.sin(2 * np.pi * 1900 * t)).astype(np.float32)
         self._start_tx(audio, "Tuning: steady 1900 Hz tone")
@@ -811,9 +823,29 @@ class MainWindow(QMainWindow):
         self.tx = TxWorker(audio, self.cb_out.currentData(), self.ptt)
         self.tx.progress.connect(lambda f: self.tx_progress.setValue(int(f * 1000)))
         self.tx.done.connect(self._tx_done)
+        self.tx.playing.connect(self._tx_playing)
         self._set_tx_ui(True)
         self.statusBar().showMessage(what + "…")
         self.tx.start()
+
+    def _tx_playing(self, t0: float):
+        self._play_start = t0
+        if self._scan_timing is not None:
+            self.tx_view.set_scan_line(0.0)
+            self._scan_timer.start()
+
+    def _update_scan_line(self):
+        if self._play_start is None or self._scan_timing is None:
+            return
+        vis_s, line_s, height = self._scan_timing
+        lines = (time.monotonic() - self._play_start - vis_s) / line_s
+        self.tx_view.set_scan_line(lines / height)
+
+    def _stop_scan_line(self):
+        self._scan_timer.stop()
+        self._scan_timing = None
+        self._play_start = None
+        self.tx_view.set_scan_line(None)
 
     def stop_tx(self):
         if self.tx is not None:
@@ -822,6 +854,7 @@ class MainWindow(QMainWindow):
     def _tx_done(self, err: str):
         self.tx.wait(2000)
         self.tx = None
+        self._stop_scan_line()
         self._set_tx_ui(False)
         self.tx_progress.setValue(0)
         if self.rx is not None:

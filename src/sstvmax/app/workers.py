@@ -93,6 +93,7 @@ class TxWorker(QThread):
     """Keys PTT, plays audio, and always releases PTT."""
 
     progress = Signal(float)            # 0..1
+    playing = Signal(float)             # time.monotonic() when audio starts playing
     done = Signal(str)                  # "" on success, else an error message
 
     def __init__(self, audio: np.ndarray, device_index: int | None, ptt: Ptt):
@@ -116,6 +117,7 @@ class TxWorker(QThread):
                                  samplerate=AUDIO_RATE, dtype="float32") as out:
                 block = AUDIO_RATE // 10
                 n = len(self.audio)
+                self.playing.emit(time.monotonic() + out.latency)
                 for a in range(0, n, block):
                     if self._stop:
                         break
