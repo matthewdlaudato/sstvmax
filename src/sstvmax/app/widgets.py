@@ -25,8 +25,8 @@ class ImageView(QLabel):
         super().__init__()
         self._pix: QPixmap | None = None
         self.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.setMinimumSize(320, 256)
-        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        self.setMinimumSize(160, 120)
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
         self.setStyleSheet("background:#111; color:#888; border:1px solid #333;")
         self.setText(placeholder)
 
@@ -81,8 +81,7 @@ class Waterfall(QWidget):
 
     def __init__(self, rows: int = 140):
         super().__init__()
-        self.setMinimumHeight(rows + 18)
-        self.setMaximumHeight(rows + 18)
+        self.setMinimumHeight(60)
         self._rows = rows
         self._img: np.ndarray | None = None
         self._lut = _palette()
@@ -116,7 +115,7 @@ class Waterfall(QWidget):
             p.setPen(QPen(QColor(255, 80, 80, 160), 1, Qt.PenStyle.DashLine))
             p.drawLine(x, top, x, h)
             p.setPen(QColor("#ccc"))
-            p.drawText(x + 3, 12, f"{hz} {label}")
+            p.drawText(x + 3, 12, f"{hz}" if w < 1100 else f"{hz} {label}")
         p.end()
 
 
@@ -133,7 +132,7 @@ class LevelMeter(QWidget):
 
     def __init__(self):
         super().__init__()
-        self.setFixedWidth(44)
+        self.setFixedWidth(48)
         self._db = -90.0
         self.setToolTip("Receive audio level (dBFS). Anywhere in the green decodes fine; "
                         "red means turn the radio's USB audio level down.")
@@ -160,3 +159,31 @@ class LevelMeter(QWidget):
         p.setFont(QFont("", 8))
         p.drawText(0, 0, w, top, Qt.AlignmentFlag.AlignCenter, f"{self._db:.0f}")
         p.end()
+
+
+class ElidedLabel(QLabel):
+    """A one-line label that shortens long text with … instead of forcing the
+    window wider. The full text is in the tooltip."""
+
+    def __init__(self, text: str = "", mode=Qt.TextElideMode.ElideMiddle):
+        super().__init__()
+        self._full = ""
+        self._mode = mode
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.setMinimumWidth(40)
+        self.setText(text)
+
+    def setText(self, text: str):
+        self._full = text
+        self.setToolTip(text)
+        self._elide()
+
+    def text(self) -> str:
+        return self._full
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        self._elide()
+
+    def _elide(self):
+        super().setText(self.fontMetrics().elidedText(self._full, self._mode, max(10, self.width())))
