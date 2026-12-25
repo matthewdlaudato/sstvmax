@@ -19,9 +19,15 @@ A modern, simple, cross-platform SSTV app for amateur radio that replaces MMSSTV
 ## Minimum radio support, for any ham
 1. **Recognize the radio on USB:** pair its USB audio device with its COM port, make a best guess, then confirm with a test button (RX audio level, TX tone, PTT).
 2. **Transmit and receive over the radio's USB audio.**
-3. **PTT:** VOX (default, no setup), serial RTS/DTR, or a single CAT TX on/off command.
+3. **PTT:** serial **RTS** (default), DTR, a single CAT TX on/off command, or VOX.
+   - FT-710 test setup: RTS on the **Standard** COM port, already configured for WSJT-X. VOX is NONE. **Don't require any radio menu changes.**
+   - The COM port can't be shared with WSJT-X while both apps are open.
 
 CAT control of frequency and mode, flrig and rigctld come in a later phase.
+
+## Status
+- **2026-12-25: DSP engine (step 2 RX + step 3 TX audio) built and tested offline.** Martin 1 and Scottie 1 encode, then decode with VIS auto-detect, slant correction (measures sound-card drift to within a few ppm) and mistuning correction (±150 Hz). Tested on synthetic signals: clean, ±800 ppm, 60 Hz mistuning, 8 dB SNR combined, and 0 dB (noisy but correct geometry). No false VIS in noise. VIS is found down to about −6 dB. 20 tests. `sstvmax-cli` encodes and decodes WAV files.
+- Not yet built: live audio, waterfall UI, PTT, GUI, Windows CI build.
 
 ## Phase 1 — first round-trip contact
 1. Choose an audio device, plus a live waterfall for tuning
@@ -34,7 +40,8 @@ CAT control of frequency and mode, flrig and rigctld come in a later phase.
 
 ### Testing approach
 - Loopback: our own TX output decodes in our own RX
-- Fixed test recordings: real off-air WAVs (from the FT-710) committed as test fixtures
+- Synthetic stress tests: noise, sound-card clock drift (ppm), mistuning
+- No real WAV recordings exist yet, so the RX will save raw audio alongside each decoded image, and real test recordings will accumulate from use
 - Cross-check our TX against MMSSTV on the ham laptop
 
 ## Phase 2+
@@ -48,4 +55,3 @@ CAT control of frequency and mode, flrig and rigctld come in a later phase.
 
 ## To check before relying on it
 - Licenses of QSSTV, slowrx and Robot36, if we borrow any code or algorithms
-- That the FT-710 serial port exposes RTS/DTR PTT, and which menu setting enables it
