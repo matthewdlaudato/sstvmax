@@ -27,9 +27,15 @@ IMAGE_FILTER = "Images (*.png *.jpg *.jpeg *.webp *.bmp *.gif *.tif *.tiff)"
 TUNE_SECONDS = 10
 
 
+def default_pictures_dir() -> Path:
+    """Pictures\\SSTVMax: easy to find, and kept apart from the program so
+    uninstalling or upgrading never touches received pictures."""
+    base = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.PicturesLocation)
+    return Path(base) / "SSTVMax"
+
+
 def history_dir() -> Path:
-    base = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.AppDataLocation)
-    d = Path(base) / "history"
+    d = Path(QSettings().value("rx/folder", "") or default_pictures_dir())
     d.mkdir(parents=True, exist_ok=True)
     return d
 
@@ -118,11 +124,22 @@ class MainWindow(QMainWindow):
         b_clear = QPushButton("Clear")
         b_clear.setToolTip("Clear the receive picture (saved pictures are kept)")
         b_clear.clicked.connect(self.clear_rx)
-        b_folder = QPushButton("Open saved pictures folder")
+        b_folder = QPushButton("Open folder")
+        b_folder.setToolTip("Open the folder where received pictures are saved")
         b_folder.clicked.connect(lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(history_dir()))))
+        b_change = QPushButton("Change…")
+        b_change.setToolTip("Choose where received pictures are saved")
+        b_change.clicked.connect(self.choose_pictures_folder)
+        self.lb_folder = QLabel()
+        self.lb_folder.setStyleSheet("color:#666;")
+        self.lb_folder.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self._show_folder()
         row.addWidget(b_clear)
-        row.addStretch(1)
+        row.addSpacing(12)
+        row.addWidget(QLabel("Saved to:"))
+        row.addWidget(self.lb_folder, 1)
         row.addWidget(b_folder)
+        row.addWidget(b_change)
         v.addLayout(row)
         self.history = QListWidget()
         self.history.setViewMode(QListWidget.ViewMode.IconMode)
@@ -324,6 +341,18 @@ class MainWindow(QMainWindow):
         except OSError as e:
             saved = f"   (couldn't save: {e})"
         self.rx_status.setText("Received: " + self._describe(r) + saved)
+
+    def _show_folder(self):
+        self.lb_folder.setText(str(history_dir()))
+
+    def choose_pictures_folder(self):
+        d = QFileDialog.getExistingDirectory(self, "Save received pictures in", str(history_dir()))
+        if not d:
+            return
+        self.settings.setValue("rx/folder", d)
+        self._show_folder()
+        self.history.clear()
+        self._load_history()
 
     def clear_rx(self):
         self.rx_view.set_image(None)

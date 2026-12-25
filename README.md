@@ -12,8 +12,9 @@ Status: early development, private. See [docs/PLAN.md](docs/PLAN.md).
 3. In the app, press **Find my radio**, check the devices it picked, then press **Tune**.
    The radio should key and send a steady tone. Set **TX audio level** so ALC barely moves.
 
-Received pictures (and the raw audio of each, for testing) are saved under
-`%APPDATA%\SSTVMax\SSTVMax\history`. **Open saved pictures folder** goes there.
+Received pictures (and the raw audio of each, for testing) are saved in
+`Pictures\SSTVMax` by default, wherever the app is installed. The Receive panel shows the
+folder; **Change…** picks another one.
 
 ## Development
 
