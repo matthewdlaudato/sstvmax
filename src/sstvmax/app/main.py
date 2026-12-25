@@ -53,6 +53,8 @@ def main() -> int:
     app.setApplicationVersion(__version__)
     w = MainWindow()
     w.show()
+    from PySide6.QtCore import QTimer
+    QTimer.singleShot(0, w.first_run_check)      # asks for call/grid/license once
     return app.exec()
 
 

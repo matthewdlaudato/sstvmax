@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -9,7 +10,8 @@ import numpy as np
 from PIL import Image
 from PySide6.QtCore import QSettings, QSize, QStandardPaths, Qt, QUrl
 from PySide6.QtGui import QDesktopServices, QIcon
-from PySide6.QtWidgets import (QComboBox, QFileDialog, QGridLayout, QGroupBox,
+from PySide6.QtWidgets import (QComboBox, QDialog, QDialogButtonBox, QFileDialog,
+                               QFormLayout, QGridLayout, QGroupBox,
                                QHBoxLayout, QLabel, QLineEdit, QListWidget,
                                QListWidgetItem, QMainWindow, QMessageBox, QProgressBar,
                                QPushButton, QSlider, QSplitter, QVBoxLayout, QWidget)
@@ -18,6 +20,7 @@ from scipy.io import wavfile
 from .. import __version__
 from ..dsp import MODES, encode
 from ..imaging import fit_to_frame
+from ..license import CLASSES, can_transmit, listen_only
 from ..logbook import Qso, append_qso, band_for, parse_mhz
 from ..overlay import PRESETS, expand, render
 from ..radio import (AUDIO_RATE, PTT_METHODS, Ptt, guess_ptt_port, guess_radio_audio,
@@ -29,6 +32,56 @@ IMAGE_FILTER = "Images (*.png *.jpg *.jpeg *.webp *.bmp *.gif *.tif *.tiff)"
 TUNE_SECONDS = 10
 SSTV_FREQS = ["14.230", "14.233", "7.171", "7.173", "3.845", "3.730",
               "21.340", "28.680", "145.500"]
+
+
+CALL_RE = re.compile(r"^([A-Z0-9]{1,4}/)?[A-Z0-9]{1,3}[0-9][A-Z0-9]{0,3}[A-Z](/[A-Z0-9]{1,4})?$")
+
+
+def looks_like_call(call: str) -> bool:
+    return bool(CALL_RE.match(call.strip().upper()))
+
+
+class StationDialog(QDialog):
+    """Asked once, on first run: call, grid and license class."""
+
+    def __init__(self, parent, call="", grid="", cls="General"):
+        super().__init__(parent)
+        self.setWindowTitle("Welcome to SSTVMax")
+        self.setMinimumWidth(460)
+        outer = QVBoxLayout(self)
+        f = QFormLayout()
+        intro = QLabel("Your call is put on the pictures you send (that's your station ID), and "
+                       "your license class lets SSTVMax warn you before transmitting outside "
+                       "your privileges. You can change these later in the Radio section.")
+        intro.setWordWrap(True)
+        outer.addWidget(intro)
+        outer.addSpacing(6)
+        outer.addLayout(f)
+        self.ed_call, self.ed_grid = QLineEdit(call), QLineEdit(grid)
+        self.ed_call.setPlaceholderText("e.g. KC1VXV")
+        self.ed_grid.setPlaceholderText("optional, e.g. FN42")
+        self.ed_call.textEdited.connect(lambda t: self.ed_call.setText(t.upper()))
+        self.cb_cls = QComboBox()
+        self.cb_cls.addItems(CLASSES)
+        self.cb_cls.setCurrentText(cls)
+        f.addRow("My call", self.ed_call)
+        f.addRow("My grid", self.ed_grid)
+        f.addRow("License class", self.cb_cls)
+        bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        bb.accepted.connect(self._ok)
+        bb.rejected.connect(self.reject)
+        outer.addWidget(bb)
+
+    def _ok(self):
+        call = self.ed_call.text().strip().upper()
+        if not call:
+            QMessageBox.information(self, "My call", "Please enter your call sign.")
+            return
+        if not looks_like_call(call):
+            r = QMessageBox.question(self, "My call", f"“{call}” doesn't look like a call sign. Use it anyway?")
+            if r != QMessageBox.StandardButton.Yes:
+                return
+        self.accept()
 
 
 def default_log_file() -> Path:
@@ -130,6 +183,16 @@ class MainWindow(QMainWindow):
         g.addWidget(self.ed_mycall, 2, 1)
         g.addWidget(QLabel("My grid"), 2, 2)
         g.addWidget(self.ed_mygrid, 2, 3)
+        self.cb_license = QComboBox()
+        self.cb_license.addItems(CLASSES)
+        self.cb_license.setCurrentText(self.settings.value("op/license", "General"))
+        self.cb_license.setToolTip("US license class: Transmit warns if the frequency is outside "
+                                   "your privileges. Choose “Not US” to turn the check off.")
+        self.cb_license.currentTextChanged.connect(self._license_changed)
+        lic = QHBoxLayout()
+        lic.addWidget(QLabel("License"))
+        lic.addWidget(self.cb_license)
+        g.addLayout(lic, 2, 4)
         g.setColumnStretch(1, 1)
         g.setColumnStretch(3, 1)
 
@@ -280,9 +343,11 @@ class MainWindow(QMainWindow):
             ed.textEdited.connect(lambda _: self._update_overlay())
         self.cb_freq = QComboBox()
         self.cb_freq.setEditable(True)
-        self.cb_freq.addItems(SSTV_FREQS)
+        self._fill_freqs()
         self.cb_freq.setCurrentText(self.settings.value("qso/freq", "14.230"))
-        self.cb_freq.setToolTip("Frequency in MHz (type any value)")
+        self.cb_freq.setMinimumWidth(170)
+        self.cb_freq.setToolTip("Dial frequency in MHz, USB (type any value). Keep it matching "
+                                "the radio: SSTVMax can't read the radio's frequency yet.")
         self.cb_freq.currentTextChanged.connect(self._freq_changed)
         self.lb_band = QLabel()
         b_log = QPushButton("Log QSO")
@@ -333,11 +398,82 @@ class MainWindow(QMainWindow):
             self.qso_start = None
         self._update_overlay()
 
+    @property
+    def license_class(self) -> str:
+        return self.cb_license.currentText()
+
+    def _fill_freqs(self):
+        cur = self.cb_freq.currentText()
+        self.cb_freq.blockSignals(True)
+        self.cb_freq.clear()
+        for f in SSTV_FREQS:
+            label = f"{f}  (listen only)" if listen_only(parse_mhz(f), self.license_class) else f
+            self.cb_freq.addItem(label)
+        if cur:
+            mhz = parse_mhz(cur)
+            match = next((i for i in range(self.cb_freq.count())
+                          if parse_mhz(self.cb_freq.itemText(i)) == mhz), -1)
+            if match >= 0:
+                self.cb_freq.setCurrentIndex(match)
+            else:
+                self.cb_freq.setCurrentText(cur)
+        self.cb_freq.blockSignals(False)
+
+    def _license_changed(self, cls: str):
+        self.settings.setValue("op/license", cls)
+        self._fill_freqs()
+        self._freq_changed(self.cb_freq.currentText())
+
     def _freq_changed(self, text: str):
         self.settings.setValue("qso/freq", text)
-        band = band_for(parse_mhz(text))
-        self.lb_band.setText(band)
+        mhz = parse_mhz(text)
+        band = band_for(mhz)
+        if listen_only(mhz, self.license_class):
+            self.lb_band.setText(f"{band}  listen only for {self.license_class}".strip())
+            self.lb_band.setStyleSheet("color:#c33; font-weight:bold;")
+        else:
+            self.lb_band.setText(band)
+            self.lb_band.setStyleSheet("")
         self._update_overlay()
+
+    # ------------------------------------------------------------ pre-transmit checks
+    def _check_frequency(self) -> bool:
+        ok, why = can_transmit(parse_mhz(self.cb_freq.currentText()), self.license_class)
+        if ok:
+            return True
+        r = QMessageBox.warning(
+            self, "Outside your privileges?",
+            why + "\n\nSSTVMax only knows what's in the Freq box, so check that it matches the "
+            "radio.\n\nTransmit anyway?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+            QMessageBox.StandardButton.Cancel)
+        return r == QMessageBox.StandardButton.Yes
+
+    def _check_station_id(self, top: str, bottom: str) -> bool:
+        call = self.ed_mycall.text().strip().upper()
+        if call and call in f"{top} {bottom}".upper():
+            return True
+        why = ("“My call” is empty, so your call won't be on the picture."
+               if not call else f"The text on the picture doesn't include your call ({call}).")
+        r = QMessageBox.warning(
+            self, "No station ID",
+            why + "\n\nYour call on the picture is your station ID. Transmit anyway?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+            QMessageBox.StandardButton.Cancel)
+        return r == QMessageBox.StandardButton.Yes
+
+    def first_run_check(self):
+        """On first run (no call saved yet), ask for call, grid and license class."""
+        if self.ed_mycall.text().strip():
+            return
+        d = StationDialog(self, "", self.ed_mygrid.text(), self.license_class)
+        if d.exec() == QDialog.DialogCode.Accepted:
+            self.ed_mycall.setText(d.ed_call.text().strip().upper())
+            self.ed_mygrid.setText(d.ed_grid.text().strip())
+            self.settings.setValue("op/call", self.ed_mycall.text())
+            self.settings.setValue("op/grid", self.ed_mygrid.text())
+            self.cb_license.setCurrentText(d.cb_cls.currentText())
+            self._update_overlay()
 
     def _macro_values(self) -> dict:
         get = lambda name: getattr(self, name).text().strip() if hasattr(self, name) else ""
@@ -626,10 +762,17 @@ class MainWindow(QMainWindow):
             QMessageBox.information(self, "Transmit", "Choose a picture to send first.")
             return
         self._update_overlay()                     # refresh {UTC} etc. right before sending
+        v = self._macro_values()
+        if not self._check_station_id(expand(self.ed_top.text(), v), expand(self.ed_bottom.text(), v)):
+            return
+        if not self._check_frequency():
+            return
         audio = encode(self.tx_image, self.tx_mode, AUDIO_RATE, gain=self._gain())
         self._start_tx(audio, f"Transmitting {self.tx_mode.name}")
 
     def tune(self):
+        if not self._check_frequency():
+            return
         t = np.arange(TUNE_SECONDS * AUDIO_RATE) / AUDIO_RATE
         audio = (self._gain() * np.sin(2 * np.pi * 1900 * t)).astype(np.float32)
         self._start_tx(audio, "Tuning: steady 1900 Hz tone")

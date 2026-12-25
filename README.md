@@ -12,6 +12,11 @@ Status: early development, private. See [docs/PLAN.md](docs/PLAN.md).
 3. In the app, press **Find my radio**, check the devices it picked, then press **Tune**.
    The radio should key and send a steady tone. Set **TX audio level** so ALC barely moves.
 
+On first start SSTVMax asks for your call, grid and US license class. Before transmitting it
+warns if your call isn't on the picture, or if the Freq box is outside your privileges
+(it assumes USB and checks the whole signal; choose license “Not US” to turn this off).
+Frequencies you can't transmit on are labelled *listen only*.
+
 Fill in **My call** and **My grid** once. Text is drawn on the picture you send from the
 **Text** preset (CQ / Reply / 73), and each preset's two lines can be edited, with placeholders
 like `{DX_CALL}`, `{MY_CALL}` and `{RST_SENT}`. Typing a **DX call** switches CQ to Reply.
