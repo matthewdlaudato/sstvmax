@@ -12,6 +12,11 @@ Status: early development, private. See [docs/PLAN.md](docs/PLAN.md).
 3. In the app, press **Find my radio**, check the devices it picked, then press **Tune**.
    The radio should key and send a steady tone. Set **TX audio level** so ALC barely moves.
 
+Fill in **My call** and **My grid** once. Text is drawn on the picture you send from the
+**Text** preset (CQ / Reply / 73), and each preset's two lines can be edited, with placeholders
+like `{DX_CALL}`, `{MY_CALL}` and `{RST_SENT}`. Typing a **DX call** switches CQ to Reply.
+**Log QSO** appends the contact to `Documents\\SSTVMax\\sstvmax_log.adi` (ADIF, for QRZ/HAMRS).
+
 Received pictures (and the raw audio of each, for testing) are saved in
 `Pictures\SSTVMax` by default, wherever the app is installed. The Receive panel shows the
 folder; **Change…** picks another one.

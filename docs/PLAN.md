@@ -28,7 +28,10 @@ CAT control of frequency and mode, flrig and rigctld come in a later phase.
 ## Status
 - **2026-12-25: DSP engine (step 2 RX + step 3 TX audio) built and tested offline.** Martin 1 and Scottie 1 encode, then decode with VIS auto-detect, slant correction (measures sound-card drift to within a few ppm) and mistuning correction (±150 Hz). Tested on synthetic signals: clean, ±800 ppm, 60 Hz mistuning, 8 dB SNR combined, and 0 dB (noisy but correct geometry). No false VIS in noise. VIS is found down to about −6 dB. 20 tests. `sstvmax-cli` encodes and decodes WAV files.
 - **2026-12-25: v0.1.0, the first installable app.** PySide6 window with audio in/out and PTT selection, "Find my radio", live RX with progressive display and auto-save (PNG + raw WAV), waterfall, level meter, TX of a dropped/chosen picture (crop or fit), TX level slider, Tune tone, RTS/DTR PTT (port opened only while transmitting, lines held low before open). GitHub Actions builds a per-user Inno Setup installer on `v*` tags and self-tests the frozen exe.
-- Not yet built: text overlay ({MY_CALL} etc.), contact log + ADIF, CAT TX command PTT.
+- 2026-12-25: v0.1.1 saved pictures to Pictures\\SSTVMax (Change… button). Matt confirmed on Windows: installer OK, Tune keyed the FT-710.
+- **2026-12-25: v0.2.0 completes Phase 1 features.** Station (My call/grid), text overlay with CQ/Reply/73 presets plus macros and outlined text, contact panel (DX call, RST, freq/band), Log QSO → ADIF in Documents\\SSTVMax. Level meter recalibrated (green −60..−10 dBFS).
+- Waiting on: first live received picture, then the first round-trip contact.
+- Not yet built: CAT TX command PTT, QRZ lookup (Phase 2).
 
 ## Phase 1 — first round-trip contact
 1. Choose an audio device, plus a live waterfall for tuning

@@ -10,14 +10,16 @@ from PIL import Image
 from PySide6.QtCore import QSettings, QSize, QStandardPaths, Qt, QUrl
 from PySide6.QtGui import QDesktopServices, QIcon
 from PySide6.QtWidgets import (QComboBox, QFileDialog, QGridLayout, QGroupBox,
-                               QHBoxLayout, QLabel, QListWidget, QListWidgetItem,
-                               QMainWindow, QMessageBox, QProgressBar, QPushButton,
-                               QSlider, QSplitter, QVBoxLayout, QWidget)
+                               QHBoxLayout, QLabel, QLineEdit, QListWidget,
+                               QListWidgetItem, QMainWindow, QMessageBox, QProgressBar,
+                               QPushButton, QSlider, QSplitter, QVBoxLayout, QWidget)
 from scipy.io import wavfile
 
 from .. import __version__
 from ..dsp import MODES, encode
 from ..imaging import fit_to_frame
+from ..logbook import Qso, append_qso, band_for, parse_mhz
+from ..overlay import PRESETS, expand, render
 from ..radio import (AUDIO_RATE, PTT_METHODS, Ptt, guess_ptt_port, guess_radio_audio,
                      list_audio_devices, list_serial_ports)
 from .widgets import DropImageView, ImageView, LevelMeter, Waterfall, pil_to_qpixmap
@@ -25,6 +27,17 @@ from .workers import RxWorker, TxWorker
 
 IMAGE_FILTER = "Images (*.png *.jpg *.jpeg *.webp *.bmp *.gif *.tif *.tiff)"
 TUNE_SECONDS = 10
+SSTV_FREQS = ["14.230", "14.233", "7.171", "7.173", "3.845", "3.730",
+              "21.340", "28.680", "145.500"]
+
+
+def default_log_file() -> Path:
+    base = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.DocumentsLocation)
+    return Path(base) / "SSTVMax" / "sstvmax_log.adi"
+
+
+def log_file() -> Path:
+    return Path(QSettings().value("log/file", "") or default_log_file())
 
 
 def default_pictures_dir() -> Path:
@@ -49,7 +62,9 @@ class MainWindow(QMainWindow):
         self.tx: TxWorker | None = None
         self.ptt = Ptt()
         self.source_image: Image.Image | None = None
-        self.tx_image: Image.Image | None = None
+        self.fit_image: Image.Image | None = None    # picture cropped/fitted to the mode
+        self.tx_image: Image.Image | None = None     # ...with the text overlay
+        self.qso_start: datetime | None = None
 
         central = QWidget()
         root = QVBoxLayout(central)
@@ -60,6 +75,7 @@ class MainWindow(QMainWindow):
         split.addWidget(self._build_tx_box())
         split.setSizes([1, 1])
         root.addWidget(split, 1)
+        root.addWidget(self._build_qso_box())
 
         wf_row = QHBoxLayout()
         self.waterfall = Waterfall()
@@ -68,7 +84,7 @@ class MainWindow(QMainWindow):
         wf_row.addWidget(self.meter)
         root.addLayout(wf_row)
         self.setCentralWidget(central)
-        self.resize(1200, 820)
+        self.resize(1240, 900)
 
         self.refresh_devices(first_time=True)
         self._load_history()
@@ -103,6 +119,17 @@ class MainWindow(QMainWindow):
         b_detect.clicked.connect(self.detect_radio)
         g.addWidget(b_refresh, 0, 4)
         g.addWidget(b_detect, 1, 4)
+        self.ed_mycall, self.ed_mygrid = QLineEdit(), QLineEdit()
+        self.ed_mycall.setPlaceholderText("e.g. KC1VXV")
+        self.ed_mygrid.setPlaceholderText("e.g. FN42")
+        self.ed_mycall.setText(self.settings.value("op/call", ""))
+        self.ed_mygrid.setText(self.settings.value("op/grid", ""))
+        self.ed_mycall.textEdited.connect(lambda t: self._upper(self.ed_mycall, "op/call"))
+        self.ed_mygrid.textEdited.connect(lambda t: self._save_text(self.ed_mygrid, "op/grid"))
+        g.addWidget(QLabel("My call"), 2, 0)
+        g.addWidget(self.ed_mycall, 2, 1)
+        g.addWidget(QLabel("My grid"), 2, 2)
+        g.addWidget(self.ed_mygrid, 2, 3)
         g.setColumnStretch(1, 1)
         g.setColumnStretch(3, 1)
 
@@ -158,6 +185,32 @@ class MainWindow(QMainWindow):
         self.tx_view.file_dropped.connect(self.load_tx_image)
         v.addWidget(self.tx_view, 1)
 
+        ov = QGridLayout()
+        self.cb_preset = QComboBox()
+        self.cb_preset.addItems(list(PRESETS))
+        self.cb_preset.setToolTip("Text to put on the picture. Each preset remembers your edits.")
+        self.ed_top, self.ed_bottom = QLineEdit(), QLineEdit()
+        tip = "Placeholders: " + " ".join("{" + m + "}" for m in
+                                         ["MY_CALL", "MY_GRID", "DX_CALL", "RST_SENT", "RST_RCVD",
+                                          "FREQ", "BAND", "MODE", "UTC", "DATE"])
+        for ed in (self.ed_top, self.ed_bottom):
+            ed.setToolTip(tip)
+        b_reset = QPushButton("Reset")
+        b_reset.setToolTip("Put this preset's text back to the original")
+        b_reset.clicked.connect(self._reset_preset)
+        ov.addWidget(QLabel("Text"), 0, 0)
+        ov.addWidget(self.cb_preset, 0, 1)
+        ov.addWidget(self.ed_top, 0, 2)
+        ov.addWidget(b_reset, 0, 3)
+        ov.addWidget(self.ed_bottom, 1, 2)
+        ov.setColumnStretch(2, 1)
+        v.addLayout(ov)
+        self._select_text(self.cb_preset, self.settings.value("tx/preset", "CQ"))
+        self._load_preset()
+        self.cb_preset.currentIndexChanged.connect(self._preset_changed)
+        self.ed_top.textEdited.connect(self._overlay_edited)
+        self.ed_bottom.textEdited.connect(self._overlay_edited)
+
         row = QHBoxLayout()
         b_open = QPushButton("Choose picture…")
         b_open.clicked.connect(self.choose_image)
@@ -212,6 +265,157 @@ class MainWindow(QMainWindow):
         self.tx_progress.setFixedHeight(8)
         v.addWidget(self.tx_progress)
         return box
+
+    def _build_qso_box(self) -> QGroupBox:
+        box = QGroupBox("Contact")
+        h = QHBoxLayout(box)
+        self.ed_dx = QLineEdit()
+        self.ed_dx.setPlaceholderText("Call read off their picture")
+        self.ed_dx.setMinimumWidth(160)
+        self.ed_dx.setStyleSheet("font-size:15px; font-weight:bold;")
+        self.ed_dx.textEdited.connect(self._dx_edited)
+        self.ed_rst_s, self.ed_rst_r = QLineEdit("595"), QLineEdit("595")
+        for ed in (self.ed_rst_s, self.ed_rst_r):
+            ed.setMaximumWidth(50)
+            ed.textEdited.connect(lambda _: self._update_overlay())
+        self.cb_freq = QComboBox()
+        self.cb_freq.setEditable(True)
+        self.cb_freq.addItems(SSTV_FREQS)
+        self.cb_freq.setCurrentText(self.settings.value("qso/freq", "14.230"))
+        self.cb_freq.setToolTip("Frequency in MHz (type any value)")
+        self.cb_freq.currentTextChanged.connect(self._freq_changed)
+        self.lb_band = QLabel()
+        b_log = QPushButton("Log QSO")
+        b_log.setStyleSheet("font-weight:bold; padding:4px 14px;")
+        b_log.clicked.connect(self.log_qso)
+        b_clear = QPushButton("Clear")
+        b_clear.clicked.connect(self.clear_qso)
+        b_logdir = QPushButton("Open log folder")
+        b_logdir.setToolTip("The log is an ADIF file you can upload to QRZ or import into HAMRS")
+        b_logdir.clicked.connect(lambda: QDesktopServices.openUrl(
+            QUrl.fromLocalFile(str(self._ensure_log_dir()))))
+        h.addWidget(QLabel("DX call"))
+        h.addWidget(self.ed_dx)
+        h.addWidget(QLabel("RST sent"))
+        h.addWidget(self.ed_rst_s)
+        h.addWidget(QLabel("rcvd"))
+        h.addWidget(self.ed_rst_r)
+        h.addWidget(QLabel("Freq MHz"))
+        h.addWidget(self.cb_freq)
+        h.addWidget(self.lb_band)
+        h.addStretch(1)
+        h.addWidget(b_clear)
+        h.addWidget(b_log)
+        h.addWidget(b_logdir)
+        self._freq_changed(self.cb_freq.currentText())
+        return box
+
+    # ------------------------------------------------------------ station / contact
+    def _save_text(self, ed: QLineEdit, key: str):
+        self.settings.setValue(key, ed.text().strip())
+        self._update_overlay()
+
+    def _upper(self, ed: QLineEdit, key: str | None = None):
+        pos = ed.cursorPosition()
+        ed.setText(ed.text().upper())
+        ed.setCursorPosition(pos)
+        if key:
+            self._save_text(ed, key)
+
+    def _dx_edited(self, _):
+        self._upper(self.ed_dx)
+        has = bool(self.ed_dx.text().strip())
+        if has and self.qso_start is None:
+            self.qso_start = datetime.now(timezone.utc)
+            if self.cb_preset.currentText() == "CQ":
+                self._select_text(self.cb_preset, "Reply")   # answering someone
+        if not has:
+            self.qso_start = None
+        self._update_overlay()
+
+    def _freq_changed(self, text: str):
+        self.settings.setValue("qso/freq", text)
+        band = band_for(parse_mhz(text))
+        self.lb_band.setText(band)
+        self._update_overlay()
+
+    def _macro_values(self) -> dict:
+        get = lambda name: getattr(self, name).text().strip() if hasattr(self, name) else ""
+        freq = parse_mhz(self.cb_freq.currentText()) if hasattr(self, "cb_freq") else None
+        return {
+            "MY_CALL": get("ed_mycall").upper(),
+            "MY_GRID": get("ed_mygrid"),
+            "DX_CALL": get("ed_dx").upper(),
+            "RST_SENT": get("ed_rst_s"),
+            "RST_RCVD": get("ed_rst_r"),
+            "FREQ": f"{freq:.3f}" if freq else "",
+            "BAND": band_for(freq),
+            "MODE": self.tx_mode.name if hasattr(self, "cb_mode") else "",
+        }
+
+    def _ensure_log_dir(self) -> Path:
+        d = log_file().parent
+        d.mkdir(parents=True, exist_ok=True)
+        return d
+
+    def log_qso(self):
+        call = self.ed_dx.text().strip().upper()
+        if not call:
+            QMessageBox.information(self, "Log QSO", "Type the other station's call first.")
+            return
+        now = datetime.now(timezone.utc)
+        q = Qso(call=call, time_on=self.qso_start or now, time_off=now,
+                freq_mhz=parse_mhz(self.cb_freq.currentText()), sstv_mode=self.tx_mode.name,
+                rst_sent=self.ed_rst_s.text().strip(), rst_rcvd=self.ed_rst_r.text().strip(),
+                my_call=self.ed_mycall.text().strip().upper(), my_grid=self.ed_mygrid.text().strip())
+        try:
+            append_qso(log_file(), q)
+        except OSError as e:
+            QMessageBox.warning(self, "Log QSO", f"Couldn't write the log:\n{log_file()}\n\n{e}")
+            return
+        self.statusBar().showMessage(f"Logged {call} on {band_for(q.freq_mhz) or 'unknown band'} "
+                                     f"→ {log_file()}", 10000)
+        self.clear_qso()
+
+    def clear_qso(self):
+        self.ed_dx.clear()
+        self.ed_rst_s.setText("595")
+        self.ed_rst_r.setText("595")
+        self.qso_start = None
+        self._select_text(self.cb_preset, "CQ")
+        self._update_overlay()
+
+    # ------------------------------------------------------------ text overlay
+    def _preset_key(self) -> str:
+        return f"overlay/{self.cb_preset.currentText()}"
+
+    def _load_preset(self):
+        top, bottom = PRESETS[self.cb_preset.currentText()]
+        self.ed_top.setText(self.settings.value(self._preset_key() + "/top", top))
+        self.ed_bottom.setText(self.settings.value(self._preset_key() + "/bottom", bottom))
+
+    def _preset_changed(self, *_):
+        self.settings.setValue("tx/preset", self.cb_preset.currentText())
+        self._load_preset()
+        self._update_overlay()
+
+    def _reset_preset(self):
+        self.settings.remove(self._preset_key())
+        self._load_preset()
+        self._update_overlay()
+
+    def _overlay_edited(self, *_):
+        self.settings.setValue(self._preset_key() + "/top", self.ed_top.text())
+        self.settings.setValue(self._preset_key() + "/bottom", self.ed_bottom.text())
+        self._update_overlay()
+
+    def _update_overlay(self):
+        if self.fit_image is None or not hasattr(self, "ed_top"):
+            return
+        v = self._macro_values()
+        self.tx_image = render(self.fit_image, expand(self.ed_top.text(), v),
+                               expand(self.ed_bottom.text(), v))
+        self.tx_view.set_image(self.tx_image)
 
     # ------------------------------------------------------------ devices
     @staticmethod
@@ -407,8 +611,8 @@ class MainWindow(QMainWindow):
         if self.source_image is None:
             return
         m = self.tx_mode
-        self.tx_image = fit_to_frame(self.source_image, m.width, m.height, self.cb_fit.currentData())
-        self.tx_view.set_image(self.tx_image)
+        self.fit_image = fit_to_frame(self.source_image, m.width, m.height, self.cb_fit.currentData())
+        self._update_overlay()
 
     def _gain_changed(self, v):
         self.lb_gain.setText(f"{v}%")
@@ -421,6 +625,7 @@ class MainWindow(QMainWindow):
         if self.tx_image is None:
             QMessageBox.information(self, "Transmit", "Choose a picture to send first.")
             return
+        self._update_overlay()                     # refresh {UTC} etc. right before sending
         audio = encode(self.tx_image, self.tx_mode, AUDIO_RATE, gain=self._gain())
         self._start_tx(audio, f"Transmitting {self.tx_mode.name}")
 

@@ -133,7 +133,7 @@ class LevelMeter(QWidget):
 
     def __init__(self):
         super().__init__()
-        self.setFixedWidth(38)
+        self.setFixedWidth(44)
         self._db = -90.0
         self.setToolTip("Receive audio level (dBFS). Anywhere in the green decodes fine; "
                         "red means turn the radio's USB audio level down.")
