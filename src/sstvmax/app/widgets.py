@@ -121,12 +121,22 @@ class Waterfall(QWidget):
 
 
 class LevelMeter(QWidget):
-    """Input level bar in dBFS, green in the comfortable range."""
+    """Receive level in dBFS.
+
+    SSTV is FM: the picture is in the tone's frequency, not its loudness, so a
+    wide range of levels decodes equally well. Only the extremes matter:
+    near 0 dBFS the sound card clips; far down, its own noise takes over.
+    """
+
+    LOW_DB = -60.0       # below this: too quiet (yellow)
+    HIGH_DB = -10.0      # above this: close to clipping (red)
 
     def __init__(self):
         super().__init__()
-        self.setFixedWidth(22)
+        self.setFixedWidth(38)
         self._db = -90.0
+        self.setToolTip("Receive audio level (dBFS). Anywhere in the green decodes fine; "
+                        "red means turn the radio's USB audio level down.")
 
     def set_level(self, db: float):
         self._db = 0.7 * self._db + 0.3 * db if db > self._db else 0.9 * self._db + 0.1 * db
@@ -136,7 +146,17 @@ class LevelMeter(QWidget):
         p = QPainter(self)
         w, h = self.width(), self.height()
         p.fillRect(0, 0, w, h, QColor("#111"))
-        frac = min(1.0, max(0.0, (self._db + 60) / 60))      # -60..0 dBFS
-        col = QColor("#3c3") if -30 <= self._db <= -6 else QColor("#cc3") if self._db < -30 else QColor("#e33")
-        p.fillRect(2, int(h * (1 - frac)), w - 4, int(h * frac), col)
+        top = 16
+        bar_h = h - top
+        frac = min(1.0, max(0.0, (self._db + 80) / 80))      # -80..0 dBFS
+        if self._db > self.HIGH_DB:
+            col = QColor("#e33")
+        elif self._db < self.LOW_DB:
+            col = QColor("#cc3")
+        else:
+            col = QColor("#3c3")
+        p.fillRect(4, top + int(bar_h * (1 - frac)), w - 8, int(bar_h * frac), col)
+        p.setPen(QColor("#ccc"))
+        p.setFont(QFont("", 8))
+        p.drawText(0, 0, w, top, Qt.AlignmentFlag.AlignCenter, f"{self._db:.0f}")
         p.end()

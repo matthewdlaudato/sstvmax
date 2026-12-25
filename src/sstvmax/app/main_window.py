@@ -64,7 +64,6 @@ class MainWindow(QMainWindow):
         wf_row = QHBoxLayout()
         self.waterfall = Waterfall()
         self.meter = LevelMeter()
-        self.meter.setToolTip("Receive audio level. Aim for green.")
         wf_row.addWidget(self.waterfall, 1)
         wf_row.addWidget(self.meter)
         root.addLayout(wf_row)
