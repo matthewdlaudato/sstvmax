@@ -1,0 +1,132 @@
+"""Background threads: live receive (audio in -> decoder + waterfall) and transmit."""
+
+from __future__ import annotations
+
+import queue
+import time
+
+import numpy as np
+from PySide6.QtCore import QThread, Signal
+
+from ..dsp.live import RX_RATE, Finished, LiveReceiver, Progress, StreamDecimator
+from ..radio import AUDIO_RATE, Ptt
+
+WATERFALL_N = 1024            # FFT size at 12 kHz: ~85 ms per row, 11.7 Hz bins
+WATERFALL_MAX_HZ = 3000.0
+STEP_EVERY_S = 1.0
+
+
+class RxWorker(QThread):
+    """Reads the input device, feeds the live decoder, and emits display data."""
+
+    waterfall_row = Signal(object)      # np.float32 dB values, 0..3000 Hz
+    level = Signal(float)               # input level, dBFS
+    progress = Signal(object)           # DecodeResult
+    finished_image = Signal(object)     # Finished
+    status = Signal(str)
+    error = Signal(str)
+
+    def __init__(self, device_index: int | None):
+        super().__init__()
+        self.device_index = device_index
+        self._q: queue.Queue = queue.Queue()
+        self._running = True
+        self.paused = False              # set while transmitting
+
+    def stop(self):
+        self._running = False
+
+    def _callback(self, indata, frames, t, flags):
+        if not self.paused:
+            self._q.put(indata[:, 0].copy())
+
+    def run(self):
+        import sounddevice as sd
+
+        try:
+            stream = sd.InputStream(device=self.device_index, channels=1,
+                                    samplerate=AUDIO_RATE, blocksize=2400,
+                                    dtype="float32", callback=self._callback)
+            stream.start()
+        except Exception as e:
+            self.error.emit(f"Couldn't open the audio input: {e}")
+            return
+
+        dec = StreamDecimator(AUDIO_RATE, RX_RATE)
+        rx = LiveReceiver(RX_RATE)
+        wf_buf = np.zeros(0)
+        window = np.hanning(WATERFALL_N)
+        nbins = int(WATERFALL_MAX_HZ / (RX_RATE / WATERFALL_N))
+        last_step = time.monotonic()
+        was_paused = False
+        try:
+            while self._running:
+                try:
+                    chunk = self._q.get(timeout=0.2)
+                except queue.Empty:
+                    chunk = None
+                if self.paused and not was_paused:
+                    rx.reset()           # our own transmission would garble an image
+                was_paused = self.paused
+                if chunk is not None:
+                    self.level.emit(20 * np.log10(np.sqrt(np.mean(chunk ** 2)) + 1e-9))
+                    y = dec.process(chunk)
+                    rx.feed(y)
+                    wf_buf = np.concatenate([wf_buf, y])
+                    while len(wf_buf) >= WATERFALL_N:
+                        seg, wf_buf = wf_buf[:WATERFALL_N], wf_buf[WATERFALL_N:]
+                        spec = np.abs(np.fft.rfft(seg * window))[:nbins]
+                        self.waterfall_row.emit((20 * np.log10(spec + 1e-9)).astype(np.float32))
+                if time.monotonic() - last_step >= STEP_EVERY_S:
+                    last_step = time.monotonic()
+                    for ev in rx.step():
+                        if isinstance(ev, Progress):
+                            self.progress.emit(ev.result)
+                        elif isinstance(ev, Finished):
+                            self.finished_image.emit(ev)
+        finally:
+            stream.stop()
+            stream.close()
+
+
+class TxWorker(QThread):
+    """Keys PTT, plays audio, and always releases PTT."""
+
+    progress = Signal(float)            # 0..1
+    done = Signal(str)                  # "" on success, else an error message
+
+    def __init__(self, audio: np.ndarray, device_index: int | None, ptt: Ptt):
+        super().__init__()
+        self.audio = audio.astype(np.float32)
+        self.device_index = device_index
+        self.ptt = ptt
+        self._stop = False
+
+    def stop(self):
+        self._stop = True
+
+    def run(self):
+        import sounddevice as sd
+
+        err = ""
+        try:
+            self.ptt.key()
+            time.sleep(0.15)                       # let the radio switch to TX
+            with sd.OutputStream(device=self.device_index, channels=1,
+                                 samplerate=AUDIO_RATE, dtype="float32") as out:
+                block = AUDIO_RATE // 10
+                n = len(self.audio)
+                for a in range(0, n, block):
+                    if self._stop:
+                        break
+                    out.write(self.audio[a:a + block])
+                    self.progress.emit(min(1.0, (a + block) / n))
+            time.sleep(0.1)
+        except Exception as e:
+            err = str(e) or type(e).__name__
+        finally:
+            try:
+                self.ptt.unkey()
+            except Exception as e:
+                err = err or f"Couldn't release PTT: {e}"
+        self.done.emit(err)

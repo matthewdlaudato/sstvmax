@@ -1,0 +1,88 @@
+# Tests run on every push (cheap Linux runner).
+# The Windows installer is built when a version tag (v0.1.0, ...) is pushed,
+# or by hand from the Actions tab ("Run workflow"). Tagged builds are published
+# as a GitHub Release with the installer attached.
+name: build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: sudo apt-get update && sudo apt-get install -y libportaudio2
+      - run: pip install -e ".[dev]"
+      - run: python -m pytest -q
+
+  windows-installer:
+    needs: test
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -e ".[dev]"
+
+      - name: Version
+        id: v
+        shell: bash
+        run: |
+          V=$(python -c "import sstvmax; print(sstvmax.__version__)")
+          if [[ "$GITHUB_REF" == refs/tags/v* && "${GITHUB_REF#refs/tags/v}" != "$V" ]]; then
+            echo "Tag ${GITHUB_REF#refs/tags/} does not match sstvmax.__version__ $V"; exit 1
+          fi
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+
+      - name: Freeze with PyInstaller
+        run: >
+          pyinstaller --noconfirm --clean --windowed --name SSTVMax
+          --collect-data sounddevice packaging/launch.py
+
+      - name: Self-test the packaged app
+        shell: pwsh
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          $p = Start-Process -FilePath dist\SSTVMax\SSTVMax.exe -ArgumentList "--self-test" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "Packaged app self-test failed (exit $($p.ExitCode))" }
+          Write-Host "Self-test passed"
+
+      - name: Build installer
+        shell: pwsh
+        run: |
+          if (-not (Get-Command iscc -ErrorAction SilentlyContinue)) {
+            choco install innosetup -y --no-progress
+            $env:Path += ";C:\Program Files (x86)\Inno Setup 6"
+          }
+          iscc /DAppVersion=${{ steps.v.outputs.version }} packaging\sstvmax.iss
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SSTVMax-Setup-${{ steps.v.outputs.version }}
+          path: dist/SSTVMax-Setup-*.exe
+
+      - name: Publish release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/SSTVMax-Setup-*.exe
+          body: |
+            Windows installer for SSTVMax ${{ steps.v.outputs.version }}.
+            Download **SSTVMax-Setup-${{ steps.v.outputs.version }}.exe** and run it.
+            It isn't code-signed yet, so Windows SmartScreen will warn: click **More info**, then **Run anyway**.

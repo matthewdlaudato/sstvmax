@@ -1,0 +1,142 @@
+"""Live receive: run the decoder on audio as it streams in.
+
+Pure NumPy (no GUI, no sound card) so it can be tested by feeding it audio.
+
+    rx = LiveReceiver()
+    rx.feed(samples_at_12k)         # as often as audio arrives
+    for event in rx.step():         # about once a second
+        ...                         # Progress(...) or Finished(...)
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+import numpy as np
+from scipy.signal import butter, sosfilt, sosfilt_zi
+
+from .decoder import DecodeResult, decode_from, demodulate, find_vis
+from .modes import Mode, mode_by_vis
+
+RX_RATE = 12000
+
+SEARCH_WINDOW_S = 4.0      # the VIS search looks at this much recent audio
+IDLE_KEEP_S = 6.0          # audio kept while waiting for a VIS
+PRE_ROLL_S = 1.0           # audio kept before the VIS when saving a recording
+END_GRACE_S = 1.0          # wait this long past the expected end before finishing
+
+
+class StreamDecimator:
+    """Low-pass and downsample a stream by an integer factor, chunk by chunk,
+    with no glitches at chunk boundaries."""
+
+    def __init__(self, in_rate: int, out_rate: int = RX_RATE):
+        if in_rate % out_rate:
+            raise ValueError(f"{in_rate} Hz is not a multiple of {out_rate} Hz")
+        self.factor = in_rate // out_rate
+        self.sos = butter(8, 0.8 * (out_rate / 2), fs=in_rate, output="sos")
+        self.zi = sosfilt_zi(self.sos) * 0.0
+        self.phase = 0
+
+    def process(self, x: np.ndarray) -> np.ndarray:
+        if self.factor == 1:
+            return np.asarray(x, dtype=np.float64)
+        y, self.zi = sosfilt(self.sos, np.asarray(x, dtype=np.float64), zi=self.zi)
+        out = y[self.phase:: self.factor]
+        self.phase = (self.phase - len(y)) % self.factor
+        return out
+
+
+@dataclass
+class Progress:
+    result: DecodeResult       # image so far (lines not yet received are black)
+
+
+@dataclass
+class Finished:
+    result: DecodeResult
+    audio: np.ndarray          # the raw transmission (12 kHz), for saving
+    rate: int
+
+
+class LiveReceiver:
+    def __init__(self, rate: int = RX_RATE):
+        self.rate = rate
+        self.buf = np.zeros(0)
+        self.base = 0              # absolute sample index of buf[0]
+        self.mode: Mode | None = None
+        self.vis_start = 0         # absolute
+        self.image_start = 0       # absolute
+        self.offset_hz = 0.0
+        self.searched_to = 0       # absolute; don't find the same VIS twice
+
+    # -- input
+    def feed(self, x: np.ndarray) -> None:
+        self.buf = np.concatenate([self.buf, np.asarray(x, dtype=np.float64)])
+
+    def reset(self) -> None:
+        """Abandon any image in progress and go back to listening."""
+        self.mode = None
+        self._trim_idle()
+
+    @property
+    def receiving(self) -> bool:
+        return self.mode is not None
+
+    @property
+    def now(self) -> int:
+        return self.base + len(self.buf)
+
+    # -- processing
+    def step(self) -> list:
+        events: list = []
+        if self.mode is None:
+            self._search()
+        if self.mode is not None:
+            events.extend(self._decode())
+        if self.mode is None:
+            self._trim_idle()
+        return events
+
+    def _search(self) -> None:
+        start = max(self.base, self.now - int(SEARCH_WINDOW_S * self.rate), self.searched_to)
+        seg = self.buf[start - self.base:]
+        if len(seg) < int(1.5 * self.rate):
+            return
+        vis = find_vis(demodulate(seg, self.rate))
+        if vis is None:
+            return
+        mode = mode_by_vis(vis.code)
+        self.searched_to = start + vis.image_start
+        if mode is None:
+            return                 # a mode we don't support yet
+        self.mode = mode
+        self.vis_start = start + vis.start_bit - int(0.61 * self.rate)
+        self.image_start = start + vis.image_start
+        self.offset_hz = vis.freq_offset_hz
+
+    def _decode(self) -> list:
+        mode = self.mode
+        pre = int(0.05 * self.rate)
+        s = self.image_start - pre - self.base
+        seg = self.buf[max(0, s):]
+        result = decode_from(demodulate(seg, self.rate), mode, pre, self.offset_hz)
+        expected_end = self.image_start + int(mode.image_ms * self.rate / 1000)
+        done = (result.lines_received >= mode.height
+                or self.now > expected_end + int(END_GRACE_S * self.rate))
+        if not done:
+            return [Progress(result)]
+        # absolute sample positions for the saved recording
+        a = max(self.base, self.vis_start - int(PRE_ROLL_S * self.rate))
+        b = min(self.now, self.image_start - pre + result.end_sample + int(0.5 * self.rate))
+        audio = self.buf[a - self.base: b - self.base].copy()
+        self.searched_to = max(self.searched_to, self.image_start - pre + result.end_sample)
+        self.mode = None
+        return [Finished(result, audio, self.rate)]
+
+    def _trim_idle(self) -> None:
+        keep = int(IDLE_KEEP_S * self.rate)
+        if len(self.buf) > keep:
+            drop = len(self.buf) - keep
+            self.buf = self.buf[drop:]
+            self.base += drop

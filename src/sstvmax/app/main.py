@@ -1,0 +1,60 @@
+"""Start the SSTVMax desktop app."""
+
+import sys
+
+
+def self_test() -> int:
+    """Used by CI on the packaged app: load every part, decode an image, open
+    the window offscreen, and exit 0 only if all of it worked."""
+    import os
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    import numpy as np
+    import serial.tools.list_ports  # noqa: F401
+    import sounddevice as sd
+    from PySide6.QtWidgets import QApplication
+
+    from ..dsp import MODES, decode, encode
+    from .main_window import MainWindow
+
+    sd.query_devices()                                   # PortAudio library loads
+    m = MODES["martin1"]
+    img = np.zeros((m.height, m.width, 3), np.uint8)
+    img[:, :, 0] = np.arange(m.width) * 255 // m.width
+    x = np.concatenate([np.zeros(12000), encode(img, m, 12000), np.zeros(12000)])
+    r = decode(x, 12000)
+    assert r is not None and r.mode is m, "decode failed"
+    app = QApplication(sys.argv)
+    app.setApplicationName("SSTVMax-selftest")
+    app.setOrganizationName("SSTVMax")
+    w = MainWindow()
+    w.show()
+    app.processEvents()
+    w.close()
+    return 0
+
+
+def main() -> int:
+    if "--self-test" in sys.argv:
+        try:
+            return self_test()
+        except Exception:
+            import traceback
+            traceback.print_exc()
+            return 1
+
+    from PySide6.QtWidgets import QApplication
+
+    from .. import __version__
+    from .main_window import MainWindow
+
+    app = QApplication(sys.argv)
+    app.setApplicationName("SSTVMax")
+    app.setOrganizationName("SSTVMax")
+    app.setApplicationVersion(__version__)
+    w = MainWindow()
+    w.show()
+    return app.exec()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

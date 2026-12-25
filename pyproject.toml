@@ -4,20 +4,26 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "sstvmax"
-version = "0.0.1"
+version = "0.1.0"
 description = "A modern, cross-platform SSTV app for amateur radio"
 requires-python = ">=3.12"
 dependencies = [
     "numpy>=2.0",
     "scipy>=1.13",
     "pillow>=10.0",
+    "PySide6>=6.6",
+    "sounddevice>=0.4.6",
+    "pyserial>=3.5",
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8"]
+dev = ["pytest>=8", "pyinstaller>=6.5"]
 
 [project.scripts]
 sstvmax-cli = "sstvmax.cli:main"
+
+[project.gui-scripts]
+sstvmax = "sstvmax.app.main:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

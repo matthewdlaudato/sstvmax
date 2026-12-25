@@ -4,6 +4,17 @@ A modern, cross-platform SSTV (slow-scan television) app for amateur radio.
 
 Status: early development, private. See [docs/PLAN.md](docs/PLAN.md).
 
+## Installing on Windows (testers)
+
+1. Open the repo's **Releases** page on GitHub and download `SSTVMax-Setup-<version>.exe`.
+2. Run it. It isn't code-signed yet, so SmartScreen will warn: click **More info → Run anyway**.
+   No admin rights are needed. Installing a newer version upgrades the old one in place.
+3. In the app, press **Find my radio**, check the devices it picked, then press **Tune**.
+   The radio should key and send a steady tone. Set **TX audio level** so ALC barely moves.
+
+Received pictures (and the raw audio of each, for testing) are saved under
+`%APPDATA%\SSTVMax\SSTVMax\history`. **Open saved pictures folder** goes there.
+
 ## Development
 
 ```sh
@@ -19,3 +30,11 @@ Try the engine on WAV files:
 sstvmax-cli encode photo.jpg out.wav --mode martin1 --fit letterbox
 sstvmax-cli decode out.wav
 ```
+
+Run the app from source: `sstvmax` (or `python -m sstvmax.app`).
+
+## Releasing
+
+Bump `__version__` in `src/sstvmax/__init__.py` and `version` in `pyproject.toml`, commit,
+then `git tag v<version> && git push --tags`. GitHub Actions tests, builds the Windows
+installer, self-tests the packaged app, and publishes a Release.
