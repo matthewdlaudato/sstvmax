@@ -34,7 +34,8 @@ CAT control of frequency and mode, flrig and rigctld come in a later phase.
 - 2026-12-26: v0.3.1–0.3.4 layout fixes, TX scan line, TX level in dB and live while transmitting. **v0.3.5:** first live listen on 14.230 heard signals but copied nothing, so RX now reports VIS codes of modes it can't decode ("Heard PD120…") and a Save audio button writes the last 2 min of receive audio.
 - 2026-12-26: v0.3.6 adds Martin 2 and Scottie 2 (RX and TX). MMSSTV on 14.230 showed mostly Martin 1 and Scottie 2, so the Martin 1 miss still needs a recording to diagnose.
 - **2026-12-26: v0.3.7, start without a header.** Off-air recordings showed the headers getting lost in fades (a Scottie 1, N0CALL, came in with its header ~40 dB below the picture). RX now also starts from a train of sync pulses at a mode's line period (contrast test rejects steady tones; pulse frequencies must agree), recovers the top of a late-started picture once its syncs stop (pictures are always 256 lines), finishes when syncs stop for 10 s, and measures tuning from the averaged sync spectrum. VIS now needs leader, start and stop bits each present and every bit decisive (the false "Robot 12" / VIS 127 on steady tones). Save audio keeps 5 min. Known limits: a very weak picture (sync train near the noise) still won't start itself; a picture that fades out for 10 s+ near its end, after a late start, gets placed too low.
-- Waiting on: first live received picture, then the first round-trip contact.
+- **2026-12-26: first round-trip contact.** Matt (KC1VXV) called CQ on v0.3.7; N0CALL replied in Martin 2, decoded unaided; QSO completed, logged with Log QSO and the ADIF imported into QRZ cleanly. Phase 1's goal is met.
+- Next: decode quality on real signals (get the N0CALL PNG/WAV), Robot 36, then Phase 2.
 - Not yet built: CAT TX command PTT, QRZ lookup (Phase 2).
 
 ## Phase 1 — first round-trip contact
