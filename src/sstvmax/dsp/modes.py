@@ -130,9 +130,25 @@ SCOTTIE1 = Mode(
     ),
 )
 
+from dataclasses import replace as _replace
+
+
+def _rescan(mode: Mode, name: str, vis: int, scan_ms: float) -> Mode:
+    """The same mode family with a different colour scan time."""
+    line = tuple(_replace(s, ms=scan_ms) if s.kind == "scan" else s for s in mode.line)
+    return _replace(mode, name=name, vis=vis, line=line)
+
+
+# Martin 2: Martin 1 timing with 73.216 ms scans (226.798 ms lines)
+MARTIN2 = _rescan(MARTIN1, "Martin 2", 40, 73.216)
+# Scottie 2: Scottie 1 timing with 88.064 ms scans (277.692 ms lines)
+SCOTTIE2 = _rescan(SCOTTIE1, "Scottie 2", 56, 88.064)
+
 MODES: dict[str, Mode] = {
     "martin1": MARTIN1,
+    "martin2": MARTIN2,
     "scottie1": SCOTTIE1,
+    "scottie2": SCOTTIE2,
 }
 
 

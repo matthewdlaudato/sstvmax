@@ -11,7 +11,7 @@ from sstvmax.dsp.decoder import demodulate, find_vis
 from sstvmax.dsp.encoder import vis_tones
 
 RATE = 48000
-MODE_KEYS = ["martin1", "scottie1"]
+MODE_KEYS = ["martin1", "martin2", "scottie1", "scottie2"]
 
 
 @pytest.fixture(scope="module")
@@ -27,6 +27,8 @@ def audio(pattern):
 def test_mode_timing():
     assert MODES["martin1"].line_ms == pytest.approx(446.446, abs=1e-3)
     assert MODES["scottie1"].line_ms == pytest.approx(428.22, abs=1e-3)
+    assert MODES["martin2"].line_ms == pytest.approx(226.798, abs=1e-3)
+    assert MODES["scottie2"].line_ms == pytest.approx(277.692, abs=1e-3)
 
 
 @pytest.mark.parametrize("key", MODE_KEYS)
