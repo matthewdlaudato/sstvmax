@@ -10,6 +10,7 @@ Network calls block; the GUI runs them on a worker thread.
 
 from __future__ import annotations
 
+import re
 import threading
 import urllib.parse
 import urllib.request
@@ -140,3 +141,83 @@ class QrzClient:
                     continue
                 raise QrzError(err or f"{call} not found")
         raise QrzError(f"{call} not found")
+
+
+# ---------------------------------------------------------------- logbook upload
+#
+# The QRZ Logbook API (https://www.qrz.com/docs/logbook/QRZLogbookAPI.html):
+# POST form fields KEY (the logbook's own API key, from the logbook's settings
+# on QRZ.com; not the login) and ACTION; INSERT also takes ADIF (one record).
+# Replies are name=value pairs, e.g. "RESULT=OK&LOGID=130877825&COUNT=1";
+# RESULT is OK, REPLACE (a duplicate, overwritten), FAIL or AUTH, with REASON
+# on failure. Inserting needs a QRZ subscription.
+
+LOGBOOK_URL = "https://logbook.qrz.com/api"
+LOGBOOK_AGENT = f"SSTVMax/{__version__}"
+
+
+def parse_logbook_reply(text: str) -> dict[str, str]:
+    """'RESULT=FAIL&REASON=wrong key' -> {'RESULT': 'FAIL', 'REASON': 'wrong key'}.
+
+    Values can contain '&' (REASON text, ADIF in DATA), so a field only starts at
+    '&NAME=' where NAME is an upper-case word."""
+    out: dict[str, str] = {}
+    for part in re.split(r"&(?=[A-Z_]+=)", text.strip()):
+        name, _, value = part.partition("=")
+        out[name.strip().upper()] = urllib.parse.unquote_plus(value).strip()
+    return out
+
+
+def _post(fields: dict[str, str]) -> str:
+    data = urllib.parse.urlencode(fields).encode("utf-8")
+    req = urllib.request.Request(LOGBOOK_URL, data=data, headers={"User-Agent": LOGBOOK_AGENT})
+    try:
+        with urllib.request.urlopen(req, timeout=TIMEOUT_S) as r:
+            return r.read().decode("utf-8", errors="replace")
+    except OSError as e:
+        raise QrzError(f"Couldn't reach the QRZ.com logbook: {e}") from e
+
+
+def _reason(reply: dict[str, str]) -> str:
+    result, reason = reply.get("RESULT", ""), reply.get("REASON", "")
+    if result == "AUTH" or "invalid api key" in reason.lower():
+        return "QRZ didn't accept the logbook API key" + (f" ({reason})" if reason else "")
+    return reason or f"QRZ logbook said {result or 'nothing'}"
+
+
+class QrzLogbook:
+    """Sends logged contacts to one QRZ.com logbook, identified by its API key."""
+
+    def __init__(self, key: str, post=_post):
+        self.key = key.strip()
+        self._post = post
+
+    def status(self) -> str:
+        """Check the key; returns e.g. 'KC1VXV logbook, 123 QSOs' for display."""
+        if not self.key:
+            raise QrzError("Enter your QRZ logbook API key")
+        r = parse_logbook_reply(self._post({"KEY": self.key, "ACTION": "STATUS"}))
+        if r.get("RESULT") != "OK":
+            raise QrzError(_reason(r))
+        # STATUS details come in DATA, possibly as nested name=value pairs that the
+        # split above has already spread into r; look in both.
+        r.update(parse_logbook_reply(r.get("DATA", "").replace("&amp;", "&")))
+        call = r.get("CALLSIGN", "")
+        count = r.get("COUNT") or r.get("TOTAL_QSOS", "")
+        bits = [f"{call} logbook" if call else "Logbook found"]
+        if count:
+            bits.append(f"{count} QSOs")
+        return ", ".join(bits)
+
+    def insert(self, adif: str) -> str:
+        """Add one ADIF record. Returns 'added' or 'already there' (a duplicate
+        QRZ refused or replaced); raises QrzError otherwise."""
+        if not self.key:
+            raise QrzError("Enter your QRZ logbook API key")
+        r = parse_logbook_reply(self._post({"KEY": self.key, "ACTION": "INSERT", "ADIF": adif}))
+        result = r.get("RESULT", "")
+        if result == "OK":
+            return "added"
+        if result == "REPLACE" or "duplicate" in r.get("REASON", "").lower():
+            return "already there"
+        raise QrzError(_reason(r))

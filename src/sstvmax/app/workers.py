@@ -184,3 +184,23 @@ class QrzWorker(QThread):
             self.result.emit(self.call, self.client.lookup(self.call), "")
         except QrzError as e:
             self.result.emit(self.call, None, str(e))
+
+
+class QrzUploadWorker(QThread):
+    """Sends one logged contact to the QRZ.com logbook off the GUI thread."""
+
+    done = Signal(str, bool, str)       # call, success, message
+
+    def __init__(self, book, call: str, adif: str):
+        super().__init__()
+        self.book = book
+        self.call = call
+        self.adif = adif
+
+    def run(self):
+        from ..qrz import QrzError
+
+        try:
+            self.done.emit(self.call, True, self.book.insert(self.adif))
+        except QrzError as e:
+            self.done.emit(self.call, False, str(e))

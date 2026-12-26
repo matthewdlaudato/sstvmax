@@ -130,3 +130,53 @@ def test_macros_and_log_fields():
     assert "<NAME:13>John Q Sample" in rec
     assert "<QTH:13>Allentown, PA" in rec
     assert "<GRIDSQUARE:6>FN20ip" in rec
+
+
+# ---------------------------------------------------------------- logbook upload
+from sstvmax.qrz import QrzLogbook, parse_logbook_reply  # noqa: E402
+
+
+def test_parse_logbook_reply():
+    assert parse_logbook_reply("RESULT=OK&LOGID=130877825&COUNT=1") == {
+        "RESULT": "OK", "LOGID": "130877825", "COUNT": "1"}
+    r = parse_logbook_reply("RESULT=FAIL&REASON=wrong station_callsign & no luck\n")
+    assert r["RESULT"] == "FAIL" and r["REASON"] == "wrong station_callsign & no luck"
+
+
+def _book(reply):
+    sent = []
+
+    def post(fields):
+        sent.append(fields)
+        return reply
+    return QrzLogbook(" KEY-1 ", post), sent
+
+
+def test_logbook_insert_ok():
+    book, sent = _book("RESULT=OK&LOGID=1&COUNT=1")
+    assert book.insert("<CALL:4>W1CALL <EOR>") == "added"
+    assert sent == [{"KEY": "KEY-1", "ACTION": "INSERT", "ADIF": "<CALL:4>W1CALL <EOR>"}]
+
+
+def test_logbook_duplicate_is_not_an_error():
+    assert _book("RESULT=REPLACE&LOGID=1&COUNT=1")[0].insert("x") == "already there"
+    book, _ = _book("RESULT=FAIL&REASON=Unable to add QSO to database: duplicate&EXTENDED=")
+    assert book.insert("x") == "already there"
+
+
+def test_logbook_failures_raise():
+    import pytest
+    from sstvmax.qrz import QrzError
+    with pytest.raises(QrzError, match="API key"):
+        _book("RESULT=AUTH&REASON=invalid api key")[0].insert("x")
+    with pytest.raises(QrzError, match="wrong station_callsign"):
+        _book("RESULT=FAIL&REASON=wrong station_callsign for this logbook")[0].insert("x")
+    with pytest.raises(QrzError, match="API key"):
+        QrzLogbook("").insert("x")
+
+
+def test_logbook_status():
+    book, sent = _book("RESULT=OK&COUNT=42&DATA=CALLSIGN=KC1VXV&BOOKID=7")
+    assert book.status() == "KC1VXV logbook, 42 QSOs"
+    assert sent[0]["ACTION"] == "STATUS"
+    assert _book("RESULT=OK")[0].status() == "Logbook found"

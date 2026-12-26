@@ -26,11 +26,12 @@ def self_test() -> int:
     import ssl  # noqa: F401  (HTTPS for QRZ.com is bundled)
 
     from ..credentials import protect, unprotect
-    from ..qrz import parse_callsign
+    from ..qrz import parse_callsign, parse_logbook_reply
     stored = protect("self-test pw")                      # DPAPI on Windows
     assert unprotect(stored) == "self-test pw", "password storage failed"
     assert parse_callsign("<QRZDatabase><Callsign><call>N0CALL</call><fname>A</fname>"
                           "</Callsign></QRZDatabase>").name == "A", "QRZ parse failed"
+    assert parse_logbook_reply("RESULT=OK&COUNT=1")["RESULT"] == "OK", "QRZ logbook parse failed"
     app = QApplication(sys.argv)
     app.setApplicationName("SSTVMax-selftest")
     app.setOrganizationName("SSTVMax")

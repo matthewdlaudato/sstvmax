@@ -12,7 +12,7 @@ import time
 
 from PySide6.QtCore import QSettings, QSize, QStandardPaths, Qt, QTimer, QUrl
 from PySide6.QtGui import QDesktopServices, QIcon
-from PySide6.QtWidgets import (QComboBox, QDialog, QDialogButtonBox, QFileDialog,
+from PySide6.QtWidgets import (QComboBox, QDialog, QDialogButtonBox, QFileDialog, QCheckBox,
                                QFormLayout, QGridLayout, QGroupBox,
                                QHBoxLayout, QLabel, QLineEdit, QListWidget,
                                QListWidgetItem, QMainWindow, QMenu, QMessageBox, QProgressBar,
@@ -24,15 +24,15 @@ from ..dsp import MODES, encode
 from ..dsp.encoder import vis_tones
 from ..imaging import fit_to_frame
 from ..license import CLASSES, can_transmit, listen_only
-from ..logbook import Qso, append_qso, band_for, parse_mhz
+from ..logbook import Qso, adif_record, append_qso, band_for, parse_mhz
 from ..overlay import INSET_CORNERS, MACROS, PRESETS, expand, render
 from ..radio import (AUDIO_RATE, PTT_METHODS, Ptt, guess_ptt_port, guess_radio_audio,
                      list_audio_devices, list_serial_ports)
 from .widgets import (DropImageView, ElidedLabel, ImageView, LevelMeter, Waterfall,
                       pil_to_qpixmap)
-from .workers import QrzWorker, RxWorker, TxWorker
+from .workers import QrzUploadWorker, QrzWorker, RxWorker, TxWorker
 from ..credentials import protect, unprotect
-from ..qrz import QrzClient, QrzError
+from ..qrz import QrzClient, QrzError, QrzLogbook
 from ..dsp.live import RX_RATE
 
 IMAGE_FILTER = "Images (*.png *.jpg *.jpeg *.webp *.bmp *.gif *.tif *.tiff)"
@@ -106,39 +106,88 @@ class StationDialog(QDialog):
 
 
 class QrzDialog(QDialog):
-    """QRZ.com username and password, with a Test button."""
+    """QRZ.com login (for lookups) and logbook API key (for uploads), each with a Test button."""
 
-    def __init__(self, parent, user="", password=""):
+    def __init__(self, parent, user="", password="", key="", upload=False):
         super().__init__(parent)
-        self.setWindowTitle("QRZ.com lookup")
-        self.setMinimumWidth(440)
+        self.setWindowTitle("QRZ.com")
+        self.setMinimumWidth(480)
+        self.removed = False
         outer = QVBoxLayout(self)
-        intro = QLabel("With your QRZ.com login, SSTVMax looks up the call you type in "
-                       "DX call and shows their name and location. Use them on pictures with "
-                       "{DX_NAME}, {DX_QTH} and {DX_GRID}; Log QSO saves them too. Full "
-                       "details need a QRZ XML subscription. Your password is stored "
-                       "encrypted for your Windows account.")
+
+        look = QGroupBox("Look up the other station")
+        lv = QVBoxLayout(look)
+        intro = QLabel("SSTVMax looks up the call you type in DX call and shows their name and "
+                       "location. Use them on pictures with {DX_NAME}, {DX_QTH} and {DX_GRID}; "
+                       "Log QSO saves them too. Full details need a QRZ XML subscription.")
         intro.setWordWrap(True)
-        outer.addWidget(intro)
+        lv.addWidget(intro)
         f = QFormLayout()
         self.ed_user, self.ed_pass = QLineEdit(user), QLineEdit(password)
         self.ed_user.setPlaceholderText("usually your call sign")
         self.ed_pass.setEchoMode(QLineEdit.EchoMode.Password)
         f.addRow("Username", self.ed_user)
         f.addRow("Password", self.ed_pass)
-        outer.addLayout(f)
-        row = QHBoxLayout()
-        b_test = QPushButton("Test")
-        b_test.clicked.connect(self._test)
+        lv.addLayout(f)
         self.lb_result = QLabel()
-        self.lb_result.setWordWrap(True)
-        row.addWidget(b_test)
-        row.addWidget(self.lb_result, 1)
-        outer.addLayout(row)
+        lv.addLayout(self._test_row(self._test, self.lb_result))
+        outer.addWidget(look)
+
+        book = QGroupBox("Send contacts to my QRZ logbook")
+        bv = QVBoxLayout(book)
+        about = QLabel("Log QSO also adds the contact to your QRZ.com logbook. This uses the "
+                       "logbook's API key, not your password: on QRZ.com open your Logbook, "
+                       "then Settings, and copy the API key. Needs a QRZ subscription.")
+        about.setWordWrap(True)
+        bv.addWidget(about)
+        self.cb_upload = QCheckBox("Send each logged QSO to my QRZ logbook")
+        self.cb_upload.setChecked(upload)
+        bv.addWidget(self.cb_upload)
+        f2 = QFormLayout()
+        self.ed_key = QLineEdit(key)
+        self.ed_key.setEchoMode(QLineEdit.EchoMode.Password)
+        self.ed_key.setPlaceholderText("e.g. ABCD-1234-EF56-7890")
+        self.ed_key.textEdited.connect(lambda t: t.strip() and self.cb_upload.setChecked(True))
+        f2.addRow("API key", self.ed_key)
+        bv.addLayout(f2)
+        self.lb_key_result = QLabel()
+        bv.addLayout(self._test_row(self._test_key, self.lb_key_result))
+        outer.addWidget(book)
+
+        privacy = QLabel("Your password and API key are stored encrypted, readable only by your "
+                         "Windows account on this PC. They are sent only to QRZ.com, over a "
+                         "secure (HTTPS) connection, and never anywhere else.")
+        privacy.setWordWrap(True)
+        privacy.setStyleSheet("color:#555;")
+        outer.addWidget(privacy)
+
+        row = QHBoxLayout()
+        self.b_remove = QPushButton("Remove saved login")
+        self.b_remove.setToolTip("Delete your QRZ username, password and API key from this PC")
+        self.b_remove.setEnabled(bool(user or password or key))
+        self.b_remove.clicked.connect(self._remove)
+        row.addWidget(self.b_remove)
+        row.addStretch(1)
         bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
         bb.accepted.connect(self.accept)
         bb.rejected.connect(self.reject)
-        outer.addWidget(bb)
+        row.addWidget(bb)
+        outer.addLayout(row)
+
+    @staticmethod
+    def _test_row(slot, label: QLabel) -> QHBoxLayout:
+        row = QHBoxLayout()
+        b = QPushButton("Test")
+        b.clicked.connect(slot)
+        label.setWordWrap(True)
+        row.addWidget(b)
+        row.addWidget(label, 1)
+        return row
+
+    @staticmethod
+    def _show(label: QLabel, ok: bool, text: str):
+        label.setStyleSheet("color:#070;" if ok else "color:#b00;")
+        label.setText(text)
 
     def _test(self):
         self.lb_result.setText("Checking…")
@@ -146,14 +195,29 @@ class QrzDialog(QDialog):
         try:
             sub = QrzClient(self.ed_user.text(), self.ed_pass.text()).login()
         except QrzError as e:
-            self.lb_result.setStyleSheet("color:#b00;")
-            self.lb_result.setText(str(e))
+            self._show(self.lb_result, False, str(e))
             return
-        self.lb_result.setStyleSheet("color:#070;")
         if not sub or "non-subscriber" in sub.lower():
-            self.lb_result.setText("Logged in (no XML subscription: name and country only)")
+            self._show(self.lb_result, True, "Logged in (no XML subscription: name and country only)")
         else:
-            self.lb_result.setText(f"Logged in. XML subscription until {sub}")
+            self._show(self.lb_result, True, f"Logged in. XML subscription until {sub}")
+
+    def _test_key(self):
+        self.lb_key_result.setText("Checking…")
+        self.lb_key_result.repaint()
+        try:
+            self._show(self.lb_key_result, True, QrzLogbook(self.ed_key.text()).status())
+        except QrzError as e:
+            self._show(self.lb_key_result, False, str(e))
+
+    def _remove(self):
+        r = QMessageBox.question(self, "Remove saved login",
+                                 "Delete your QRZ username, password and logbook API key from "
+                                 "this PC? Lookups and logbook uploads stop until you enter them "
+                                 "again. Nothing changes on QRZ.com.")
+        if r == QMessageBox.StandardButton.Yes:
+            self.removed = True
+            self.accept()
 
 
 def default_log_file() -> Path:
@@ -392,11 +456,15 @@ class MainWindow(QMainWindow):
         self.cb_preset = QComboBox()
         self.cb_preset.addItems(list(PRESETS))
         self.cb_preset.setToolTip("Text to put on the picture. Each preset remembers your edits.")
-        self.ed_top, self.ed_bottom = QLineEdit(), QLineEdit()
+        self.ed_top, self.ed_middle, self.ed_bottom = QLineEdit(), QLineEdit(), QLineEdit()
         tip = ("Placeholders: " + " ".join("{" + m + "}" for m in MACROS)
                + "\n{DX_NAME}, {DX_QTH} and {DX_GRID} come from QRZ.com (QRZ… button)")
-        for ed in (self.ed_top, self.ed_bottom):
-            ed.setToolTip(tip)
+        for ed, where in ((self.ed_top, "Top"), (self.ed_middle, "Middle"),
+                          (self.ed_bottom, "Bottom")):
+            ed.setToolTip(tip if where != "Middle" else
+                          "Optional line across the middle of the picture, e.g. {MY_CALL} "
+                          "again, so a picture that fades partway still shows your call.\n" + tip)
+            ed.setPlaceholderText(f"{where} line" + (" (optional)" if where == "Middle" else ""))
         b_reset = QPushButton("Reset")
         b_reset.setToolTip("Put this preset's text back to the original")
         b_reset.clicked.connect(self._reset_preset)
@@ -413,14 +481,15 @@ class MainWindow(QMainWindow):
                                  "“Put on my picture”. Clear or Log QSO removes it.")
         self.cb_inset.currentIndexChanged.connect(self._inset_changed)
         ov.addWidget(self.cb_inset, 1, 3)
-        ov.addWidget(self.ed_bottom, 1, 2)
+        ov.addWidget(self.ed_middle, 1, 2)
+        ov.addWidget(self.ed_bottom, 2, 2)
         ov.setColumnStretch(2, 1)
         v.addLayout(ov)
         self._select_text(self.cb_preset, self.settings.value("tx/preset", "CQ"))
         self._load_preset()
         self.cb_preset.currentIndexChanged.connect(self._preset_changed)
-        self.ed_top.textEdited.connect(self._overlay_edited)
-        self.ed_bottom.textEdited.connect(self._overlay_edited)
+        for ed in (self.ed_top, self.ed_middle, self.ed_bottom):
+            ed.textEdited.connect(self._overlay_edited)
 
 
         # TX level in dB (slider units are 0.5 dB) so the low end has fine control
@@ -600,9 +669,9 @@ class MainWindow(QMainWindow):
             QMessageBox.StandardButton.Cancel)
         return r == QMessageBox.StandardButton.Yes
 
-    def _check_station_id(self, top: str, bottom: str) -> bool:
+    def _check_station_id(self, text: str) -> bool:
         call = self.ed_mycall.text().strip().upper()
-        if call and call in f"{top} {bottom}".upper():
+        if call and call in text.upper():
             return True
         why = ("“My call” is empty, so your call won't be on the picture."
                if not call else f"The text on the picture doesn't include your call ({call}).")
@@ -655,13 +724,52 @@ class MainWindow(QMainWindow):
 
     def qrz_settings(self):
         d = QrzDialog(self, self.settings.value("qrz/user", ""),
-                      unprotect(self.settings.value("qrz/pass", "")))
-        if d.exec() == QDialog.DialogCode.Accepted:
-            self.settings.setValue("qrz/user", d.ed_user.text().strip())
-            self.settings.setValue("qrz/pass", protect(d.ed_pass.text()))
-            self._qrz = None
-            if looks_like_call(self.ed_dx.text()):
-                self._qrz_lookup()
+                      unprotect(self.settings.value("qrz/pass", "")),
+                      unprotect(self.settings.value("qrz/logbook_key", "")),
+                      self.settings.value("qrz/upload", False, type=bool))
+        if d.exec() != QDialog.DialogCode.Accepted:
+            return
+        self._qrz = None
+        if d.removed:
+            for k in ("qrz/user", "qrz/pass", "qrz/logbook_key", "qrz/upload"):
+                self.settings.remove(k)
+            self._set_dx_info(None)
+            self.statusBar().showMessage("QRZ login removed from this PC", 8000)
+            return
+        self.settings.setValue("qrz/user", d.ed_user.text().strip())
+        self.settings.setValue("qrz/pass", protect(d.ed_pass.text()))
+        key = d.ed_key.text().strip()
+        self.settings.setValue("qrz/logbook_key", protect(key))
+        self.settings.setValue("qrz/upload", bool(key) and d.cb_upload.isChecked())
+        if looks_like_call(self.ed_dx.text()):
+            self._qrz_lookup()
+
+    def _qrz_logbook(self) -> QrzLogbook | None:
+        if not self.settings.value("qrz/upload", False, type=bool):
+            return None
+        key = unprotect(self.settings.value("qrz/logbook_key", ""))
+        return QrzLogbook(key) if key else None
+
+    def _upload_qso(self, q: Qso):
+        book = self._qrz_logbook()
+        if book is None:
+            return
+        w = QrzUploadWorker(book, q.call, adif_record(q))
+        w.done.connect(self._upload_done)
+        w.finished.connect(lambda: self._qrz_workers.discard(w))
+        self._qrz_workers.add(w)
+        w.start()
+
+    def _upload_done(self, call: str, ok: bool, msg: str):
+        if ok:
+            text = (f"QRZ logbook: {call} added" if msg == "added"
+                    else f"QRZ logbook: {call} was already there")
+            self.statusBar().showMessage(text, 15000)
+        else:
+            QMessageBox.warning(self, "QRZ logbook",
+                                f"Couldn't add {call} to your QRZ logbook:\n\n{msg}\n\n"
+                                f"It is saved in your SSTVMax log, so you can import that "
+                                f"file into QRZ instead.")
 
     def _qrz_lookup(self):
         call = self.ed_dx.text().strip().upper()
@@ -752,8 +860,11 @@ class MainWindow(QMainWindow):
         except OSError as e:
             QMessageBox.warning(self, "Log QSO", f"Couldn't write the log:\n{log_file()}\n\n{e}")
             return
+        sending = self._qrz_logbook() is not None
         self.statusBar().showMessage(f"Logged {call} on {band_for(q.freq_mhz) or 'unknown band'} "
-                                     f"→ {log_file()}", 10000)
+                                     f"→ {log_file()}" + ("  ·  sending to QRZ logbook…"
+                                                         if sending else ""), 10000)
+        self._upload_qso(q)
         self.clear_qso()
 
     def clear_qso(self):
@@ -773,6 +884,7 @@ class MainWindow(QMainWindow):
     def _load_preset(self):
         top, bottom = PRESETS[self.cb_preset.currentText()]
         self.ed_top.setText(self.settings.value(self._preset_key() + "/top", top))
+        self.ed_middle.setText(self.settings.value(self._preset_key() + "/middle", ""))
         self.ed_bottom.setText(self.settings.value(self._preset_key() + "/bottom", bottom))
 
     def _preset_changed(self, *_):
@@ -787,6 +899,7 @@ class MainWindow(QMainWindow):
 
     def _overlay_edited(self, *_):
         self.settings.setValue(self._preset_key() + "/top", self.ed_top.text())
+        self.settings.setValue(self._preset_key() + "/middle", self.ed_middle.text())
         self.settings.setValue(self._preset_key() + "/bottom", self.ed_bottom.text())
         self._update_overlay()
 
@@ -797,7 +910,8 @@ class MainWindow(QMainWindow):
         corner = self.cb_inset.currentData() if hasattr(self, "cb_inset") else ""
         inset = self.inset_image if corner else None
         self.tx_image = render(self.fit_image, expand(self.ed_top.text(), v),
-                               expand(self.ed_bottom.text(), v), inset, corner or "bottom left")
+                               expand(self.ed_bottom.text(), v), inset, corner or "bottom left",
+                               middle=expand(self.ed_middle.text(), v))
         self.tx_view.set_image(self.tx_image)
 
     # ------------------------------------------------------------ devices
@@ -1064,7 +1178,8 @@ class MainWindow(QMainWindow):
             return
         self._update_overlay()                     # refresh {UTC} etc. right before sending
         v = self._macro_values()
-        if not self._check_station_id(expand(self.ed_top.text(), v), expand(self.ed_bottom.text(), v)):
+        if not self._check_station_id(" ".join(expand(e.text(), v) for e in
+                                               (self.ed_top, self.ed_middle, self.ed_bottom))):
             return
         if not self._check_frequency():
             return
@@ -1167,4 +1282,6 @@ class MainWindow(QMainWindow):
         if self.rx is not None:
             self.rx.stop()
             self.rx.wait(2000)
+        for w in list(self._qrz_workers):       # let a logbook upload finish
+            w.wait(11000)
         super().closeEvent(e)

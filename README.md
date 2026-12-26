@@ -21,14 +21,22 @@ warns if your call isn't on the picture, or if the Freq box is outside your priv
 Frequencies you can't transmit on are labelled *listen only*.
 
 Fill in **My call** and **My grid** once. Text is drawn on the picture you send from the
-**Text** preset (CQ / Reply / 73), and each preset's two lines can be edited, with placeholders
-like `{DX_CALL}`, `{MY_CALL}` and `{RST_SENT}`. Typing a **DX call** switches CQ to Reply.
+**Text** preset (CQ / Reply / 73). Each preset has a top, middle and bottom line (the middle one
+starts empty), all editable, with placeholders like `{DX_CALL}`, `{MY_CALL}` and `{RST_SENT}`.
+Putting `{MY_CALL}` in more than one line means a picture that fades partway still shows it. Typing a **DX call** switches CQ to Reply.
 **Log QSO** appends the contact to `Documents\SSTVMax\sstvmax_log.adi` (ADIF, for QRZ/HAMRS).
 
 **QRZ…** (Radio section) takes your QRZ.com login. Then typing a DX call looks it up and shows
 their name, location and grid; use them on pictures with `{DX_NAME}`,
 `{DX_QTH}` and `{DX_GRID}`, and Log QSO saves them in the ADIF. Full details need a QRZ XML
-subscription. The password is stored encrypted for your Windows account (DPAPI).
+subscription.
+
+The same dialog can also send each logged QSO to your QRZ.com logbook: tick the box and paste
+the logbook's API key (QRZ.com → Logbook → Settings; needs a QRZ subscription). A duplicate is
+reported as already there; a failure is shown, and the contact stays in the ADIF file either way.
+
+The password and API key are stored encrypted for your Windows account (DPAPI) and sent only to
+QRZ.com over HTTPS. **Remove saved login** deletes them from the PC.
 
 To put the other station's picture in yours, right-click their picture (or one in the history)
 and choose **Put on my picture**. It goes in the corner chosen under Reset (bottom left to

@@ -1,4 +1,5 @@
-"""Text overlays with macros: "{DX_CALL} DE {MY_CALL}" drawn over a picture.
+"""Text overlays with macros: "{DX_CALL} DE {MY_CALL}" drawn over a picture,
+in up to three lines: top, middle and bottom.
 
 Text gets a dark outline so it stays readable over any photo.
 """
@@ -11,7 +12,8 @@ from functools import lru_cache
 
 from PIL import Image, ImageDraw, ImageFont
 
-# Presets: name -> (top line, bottom line). The user can edit each one.
+# Presets: name -> (top line, bottom line); the middle line starts empty.
+# The user can edit each one.
 PRESETS: dict[str, tuple[str, str]] = {
     "CQ": ("CQ CQ DE {MY_CALL}", "{MY_GRID}"),
     "Reply": ("{DX_CALL} DE {MY_CALL}", "UR {RST_SENT} {MY_GRID}"),
@@ -65,9 +67,10 @@ def _fitted_font(draw, text: str, max_w: int, size: int):
 INSET_CORNERS = ["bottom left", "bottom right", "top left", "top right"]
 
 
-def _paste_inset(out: Image.Image, inset: Image.Image, corner: str, margin: int) -> tuple[int, int]:
-    """Paste a bordered thumbnail of inset into a corner of out; returns its
-    (width, height) including the border."""
+def _paste_inset(out: Image.Image, inset: Image.Image, corner: str, margin: int
+                 ) -> tuple[int, int, int, int]:
+    """Paste a bordered thumbnail of inset into a corner of out; returns the
+    box it covers (x0, y0, x1, y1), border included."""
     w, h = out.size
     tw = w // 3
     th = max(1, round(tw * inset.height / inset.width))
@@ -81,36 +84,42 @@ def _paste_inset(out: Image.Image, inset: Image.Image, corner: str, margin: int)
     x = margin if "left" in corner else w - margin - fw
     y = margin if "top" in corner else h - margin - fh
     out.paste(framed, (x, y))
-    return fw, fh
+    return x, y, x + fw, y + fh
 
 
 def render(img: Image.Image, top: str, bottom: str,
-           inset: Image.Image | None = None, corner: str = "bottom left") -> Image.Image:
-    """Draw an (already expanded) top and bottom line over a copy of img, and
-    optionally a thumbnail (inset) in one corner. The text line on the inset's
-    edge is fitted into the space beside it, so nothing overlaps."""
+           inset: Image.Image | None = None, corner: str = "bottom left",
+           middle: str = "") -> Image.Image:
+    """Draw (already expanded) top, middle and bottom lines over a copy of img,
+    and optionally a thumbnail (inset) in one corner. A text line that would
+    run into the inset is fitted into the space beside it, so nothing overlaps."""
     out = img.convert("RGB").copy()
     d = ImageDraw.Draw(out)
     w, h = out.size
     size = max(10, h // 9)                       # 28 px on a 256-line picture
     margin = max(4, w // 40)
-    inset_w = 0
-    if inset is not None:
-        inset_w, _ = _paste_inset(out, inset, corner, margin)
-    for text, at_top in ((top, True), (bottom, False)):
+    box = _paste_inset(out, inset, corner, margin) if inset is not None else None
+    band = size * 6 // 5                         # height a line of text may take
+    for text, where in ((top, "top"), (middle, "middle"), (bottom, "bottom")):
         if not text:
             continue
+        y_lo = {"top": margin, "middle": (h - band) // 2, "bottom": h - margin - band}[where]
         x_lo, x_hi = margin, w - margin           # space the line may use
-        if inset_w and (("top" in corner) == at_top):
+        if box and y_lo < box[3] and y_lo + band > box[1]:
             if "left" in corner:
-                x_lo = 2 * margin + inset_w
+                x_lo = box[2] + margin
             else:
-                x_hi = w - 2 * margin - inset_w
+                x_hi = box[0] - margin
         f = _fitted_font(d, text, x_hi - x_lo, size)
         stroke = max(1, f.size // 12)
         x0, y0, x1, y1 = d.textbbox((0, 0), text, font=f, stroke_width=stroke)
         x = x_lo + ((x_hi - x_lo) - (x1 - x0)) // 2 - x0
-        y = margin - y0 if at_top else h - margin - y1
+        if where == "top":
+            y = margin - y0
+        elif where == "bottom":
+            y = h - margin - y1
+        else:
+            y = (h - (y1 - y0)) // 2 - y0
         d.text((x, y), text, font=f, fill=(255, 255, 255),
                stroke_width=stroke, stroke_fill=(0, 0, 0))
     return out

@@ -98,3 +98,29 @@ def test_no_inset_unchanged():
     a = np.asarray(render(bg, "CQ", "FN42"))
     b = np.asarray(render(bg, "CQ", "FN42", None, "top left"))
     assert (a == b).all()
+
+
+def test_middle_line_is_drawn_in_the_middle():
+    import numpy as np
+    bg = Image.new("RGB", (320, 256), (40, 90, 160))
+    out = np.asarray(render(bg, "", "", middle="KC1VXV"))
+    white = np.where((out == 255).all(axis=2).any(axis=1))[0]
+    assert len(white) and 90 < white.min() and white.max() < 166
+    assert abs((white.min() + white.max()) / 2 - 128) < 8
+    # empty middle changes nothing
+    a = np.asarray(render(bg, "CQ", "FN42"))
+    b = np.asarray(render(bg, "CQ", "FN42", middle=""))
+    assert (a == b).all()
+
+
+def test_middle_line_keeps_clear_of_a_tall_inset():
+    import numpy as np
+    bg = Image.new("RGB", (320, 256), (40, 90, 160))
+    tall = Image.new("RGB", (100, 300), (200, 40, 40))       # inset reaches the middle
+    for corner in ("bottom left", "top right"):
+        out = np.asarray(render(bg, "", "", tall, corner, middle="KC1VXV DE KC1VXV"))
+        red = (out == (200, 40, 40)).all(axis=2)
+        ys, xs = np.where(red)
+        inner = out[ys.min() + 2: ys.max() - 1, xs.min() + 2: xs.max() - 1]
+        assert (inner == (200, 40, 40)).all(), corner           # no text on the inset
+        assert (out[118:138] == 255).all(axis=2).any()          # middle text still drawn
