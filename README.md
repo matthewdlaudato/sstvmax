@@ -42,6 +42,10 @@ To put the other station's picture in yours, right-click their picture (or one i
 and choose **Put on my picture**. It goes in the corner chosen under Reset (bottom left to
 start), and the text line on that edge fits beside it. Clear or Log QSO removes it.
 
+To delete received pictures, right-click one in the history column and choose **Delete**
+(Ctrl- or Shift-click to pick several first, or press the Delete key). The picture and its audio
+go to the Recycle Bin, so a mistake can be undone there.
+
 Received pictures (and the raw audio of each, for testing) are saved in
 `Pictures\SSTVMax` by default, wherever the app is installed. The Receive panel shows the
 folder; **Change…** picks another one.

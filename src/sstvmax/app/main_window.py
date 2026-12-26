@@ -10,8 +10,8 @@ import numpy as np
 from PIL import Image
 import time
 
-from PySide6.QtCore import QSettings, QSize, QStandardPaths, Qt, QTimer, QUrl
-from PySide6.QtGui import QDesktopServices, QIcon
+from PySide6.QtCore import QFile, QSettings, QSize, QStandardPaths, Qt, QTimer, QUrl
+from PySide6.QtGui import QAction, QDesktopServices, QIcon, QKeySequence
 from PySide6.QtWidgets import (QComboBox, QDialog, QDialogButtonBox, QFileDialog, QCheckBox,
                                QFormLayout, QGridLayout, QGroupBox,
                                QHBoxLayout, QLabel, QLineEdit, QListWidget,
@@ -259,6 +259,7 @@ class MainWindow(QMainWindow):
         self.rx_shown: Image.Image | None = None       # picture in the Receive view
         self._qrz: QrzClient | None = None
         self._qrz_workers: set = set()
+        self._history_shown: str | None = None       # saved picture now in the Receive view
         self._scan_timer = QTimer(self)               # moves the transmit progress line
         self._scan_timer.setInterval(33)
         self._scan_timer.timeout.connect(self._update_scan_line)
@@ -388,7 +389,15 @@ class MainWindow(QMainWindow):
         self.history.setIconSize(QSize(80, 64))
         self.history.setFixedWidth(108)
         self.history.setMovement(QListWidget.Movement.Static)
-        self.history.setToolTip("Saved pictures: click one to view it")
+        self.history.setToolTip("Saved pictures: click one to view it. Right-click to put it "
+                                "on your picture or delete it (Ctrl/Shift-click picks several; "
+                                "Delete key works too)")
+        self.history.setSelectionMode(QListWidget.SelectionMode.ExtendedSelection)
+        del_act = QAction("Delete", self.history)
+        del_act.setShortcut(QKeySequence.StandardKey.Delete)
+        del_act.setShortcutContext(Qt.ShortcutContext.WidgetShortcut)
+        del_act.triggered.connect(lambda: self.delete_history(self.history.selectedItems()))
+        self.history.addAction(del_act)
         self.history.itemClicked.connect(self._history_clicked)
         self.history.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.history.customContextMenuRequested.connect(self._history_menu)
@@ -802,10 +811,41 @@ class MainWindow(QMainWindow):
         item = self.history.itemAt(pos)
         if item is None:
             return
-        path = item.data(Qt.ItemDataRole.UserRole)
+        if not item.isSelected():                    # right-click on another picture: just that one
+            self.history.clearSelection()
+            item.setSelected(True)
+        items = self.history.selectedItems()
         m = QMenu(self)
-        m.addAction("Put on my picture", lambda: self.set_inset(Image.open(path)))
+        if len(items) == 1:
+            path = item.data(Qt.ItemDataRole.UserRole)
+            m.addAction("Put on my picture", lambda: self.set_inset(Image.open(path)))
+            m.addSeparator()
+        m.addAction("Delete" if len(items) == 1 else f"Delete {len(items)} pictures",
+                    lambda: self.delete_history(items))
         m.exec(self.history.viewport().mapToGlobal(pos))
+
+    def delete_history(self, items):
+        """Move saved pictures (and their audio) to the Recycle Bin."""
+        moved, failed = 0, []
+        for item in list(items):
+            png = Path(item.data(Qt.ItemDataRole.UserRole))
+            ok = True
+            for f in (png, png.with_suffix(".wav")):
+                if f.exists() and not QFile.moveToTrash(str(f)):
+                    ok = False
+            if not ok:
+                failed.append(png.name)
+                continue
+            if self._history_shown == str(png):
+                self.clear_rx()
+            self.history.takeItem(self.history.row(item))
+            moved += 1
+        if moved:
+            self.statusBar().showMessage(
+                f"Moved {moved} picture{'s' if moved != 1 else ''} to the Recycle Bin", 8000)
+        if failed:
+            QMessageBox.warning(self, "Delete", "Couldn't move these to the Recycle Bin:\n"
+                                + "\n".join(failed))
 
     def _rx_view_menu(self, pos):
         if self.rx_shown is None:
@@ -1115,12 +1155,16 @@ class MainWindow(QMainWindow):
 
     def _show_rx(self, img):
         self.rx_shown = img
+        self._history_shown = None
         self.rx_view.set_image(img)
 
     def _history_clicked(self, item):
         self._rx_clear_timer.stop()
         path = item.data(Qt.ItemDataRole.UserRole)
-        self._show_rx(Image.open(path))
+        img = Image.open(path)
+        img.load()                                   # read it now so the file isn't held open
+        self._show_rx(img)
+        self._history_shown = path
         self.rx_status.setText(f"Saved picture: {Path(path).name}")
 
     # ------------------------------------------------------------ transmit
