@@ -25,6 +25,11 @@ Fill in **My call** and **My grid** once. Text is drawn on the picture you send 
 like `{DX_CALL}`, `{MY_CALL}` and `{RST_SENT}`. Typing a **DX call** switches CQ to Reply.
 **Log QSO** appends the contact to `Documents\SSTVMax\sstvmax_log.adi` (ADIF, for QRZ/HAMRS).
 
+**QRZ…** (Radio section) takes your QRZ.com login. Then typing a DX call looks it up and shows
+their name, location and grid; use them on pictures with `{DX_NAME}` (or `{THEIR_NAME}`),
+`{DX_QTH}` and `{DX_GRID}`, and Log QSO saves them in the ADIF. Full details need a QRZ XML
+subscription. The password is stored encrypted for your Windows account (DPAPI).
+
 Received pictures (and the raw audio of each, for testing) are saved in
 `Pictures\SSTVMax` by default, wherever the app is installed. The Receive panel shows the
 folder; **Change…** picks another one.

@@ -161,3 +161,22 @@ class TxWorker(QThread):
             except Exception as e:
                 err = err or f"Couldn't release PTT: {e}"
         self.done.emit(err)
+
+
+class QrzWorker(QThread):
+    """Looks up one call on QRZ.com off the GUI thread."""
+
+    result = Signal(str, object, str)   # call, QrzInfo or None, error message
+
+    def __init__(self, client, call: str):
+        super().__init__()
+        self.client = client
+        self.call = call
+
+    def run(self):
+        from ..qrz import QrzError
+
+        try:
+            self.result.emit(self.call, self.client.lookup(self.call), "")
+        except QrzError as e:
+            self.result.emit(self.call, None, str(e))

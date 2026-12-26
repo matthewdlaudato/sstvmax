@@ -48,6 +48,9 @@ class Qso:
     my_call: str = ""
     my_grid: str = ""
     comment: str = ""
+    name: str = ""              # from QRZ, when looked up
+    qth: str = ""
+    grid: str = ""
 
 
 def _field(name: str, value) -> str:
@@ -70,6 +73,9 @@ def adif_record(q: Qso) -> str:
         _field("MODE", "SSTV"),
         _field("RST_SENT", q.rst_sent),
         _field("RST_RCVD", q.rst_rcvd),
+        _field("NAME", q.name),
+        _field("QTH", q.qth),
+        _field("GRIDSQUARE", q.grid),
         _field("STATION_CALLSIGN", q.my_call.upper()),
         _field("MY_GRIDSQUARE", q.my_grid),
         _field("COMMENT", comment),

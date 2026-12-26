@@ -25,12 +25,14 @@ from ..dsp.encoder import vis_tones
 from ..imaging import fit_to_frame
 from ..license import CLASSES, can_transmit, listen_only
 from ..logbook import Qso, append_qso, band_for, parse_mhz
-from ..overlay import PRESETS, expand, render
+from ..overlay import MACROS, PRESETS, expand, render
 from ..radio import (AUDIO_RATE, PTT_METHODS, Ptt, guess_ptt_port, guess_radio_audio,
                      list_audio_devices, list_serial_ports)
 from .widgets import (DropImageView, ElidedLabel, ImageView, LevelMeter, Waterfall,
                       pil_to_qpixmap)
-from .workers import RxWorker, TxWorker
+from .workers import QrzWorker, RxWorker, TxWorker
+from ..credentials import protect, unprotect
+from ..qrz import QrzClient, QrzError
 from ..dsp.live import RX_RATE
 
 IMAGE_FILTER = "Images (*.png *.jpg *.jpeg *.webp *.bmp *.gif *.tif *.tiff)"
@@ -103,6 +105,57 @@ class StationDialog(QDialog):
         self.accept()
 
 
+class QrzDialog(QDialog):
+    """QRZ.com username and password, with a Test button."""
+
+    def __init__(self, parent, user="", password=""):
+        super().__init__(parent)
+        self.setWindowTitle("QRZ.com lookup")
+        self.setMinimumWidth(440)
+        outer = QVBoxLayout(self)
+        intro = QLabel("With your QRZ.com login, SSTVMax looks up the call you type in "
+                       "DX call and shows their name and location. Use them on pictures with "
+                       "{DX_NAME}, {DX_QTH} and {DX_GRID}; Log QSO saves them too. Full "
+                       "details need a QRZ XML subscription. Your password is stored "
+                       "encrypted for your Windows account.")
+        intro.setWordWrap(True)
+        outer.addWidget(intro)
+        f = QFormLayout()
+        self.ed_user, self.ed_pass = QLineEdit(user), QLineEdit(password)
+        self.ed_user.setPlaceholderText("usually your call sign")
+        self.ed_pass.setEchoMode(QLineEdit.EchoMode.Password)
+        f.addRow("Username", self.ed_user)
+        f.addRow("Password", self.ed_pass)
+        outer.addLayout(f)
+        row = QHBoxLayout()
+        b_test = QPushButton("Test")
+        b_test.clicked.connect(self._test)
+        self.lb_result = QLabel()
+        self.lb_result.setWordWrap(True)
+        row.addWidget(b_test)
+        row.addWidget(self.lb_result, 1)
+        outer.addLayout(row)
+        bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
+        bb.accepted.connect(self.accept)
+        bb.rejected.connect(self.reject)
+        outer.addWidget(bb)
+
+    def _test(self):
+        self.lb_result.setText("Checking…")
+        self.lb_result.repaint()
+        try:
+            sub = QrzClient(self.ed_user.text(), self.ed_pass.text()).login()
+        except QrzError as e:
+            self.lb_result.setStyleSheet("color:#b00;")
+            self.lb_result.setText(str(e))
+            return
+        self.lb_result.setStyleSheet("color:#070;")
+        if not sub or "non-subscriber" in sub.lower():
+            self.lb_result.setText("Logged in (no XML subscription: name and country only)")
+        else:
+            self.lb_result.setText(f"Logged in. XML subscription until {sub}")
+
+
 def default_log_file() -> Path:
     base = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.DocumentsLocation)
     return Path(base) / "SSTVMax" / "sstvmax_log.adi"
@@ -137,6 +190,9 @@ class MainWindow(QMainWindow):
         self.fit_image: Image.Image | None = None    # picture cropped/fitted to the mode
         self.tx_image: Image.Image | None = None     # ...with the text overlay
         self.qso_start: datetime | None = None
+        self.dx_info = None                            # QrzInfo for the DX call
+        self._qrz: QrzClient | None = None
+        self._qrz_workers: set = set()
         self._scan_timer = QTimer(self)               # moves the transmit progress line
         self._scan_timer.setInterval(33)
         self._scan_timer.timeout.connect(self._update_scan_line)
@@ -210,8 +266,12 @@ class MainWindow(QMainWindow):
         b_detect = QPushButton("Find my radio")
         b_detect.setToolTip("Pick the devices that look like a radio's USB connection")
         b_detect.clicked.connect(self.detect_radio)
+        b_qrz = QPushButton("QRZ…")
+        b_qrz.setToolTip("Your QRZ.com login, to look up the other station's name and location")
+        b_qrz.clicked.connect(self.qrz_settings)
         g.addWidget(b_refresh, 0, 8)
         g.addWidget(b_detect, 1, 8)
+        g.addWidget(b_qrz, 0, 9)
         self.ed_mycall, self.ed_mygrid = QLineEdit(), QLineEdit()
         self.ed_mycall.setPlaceholderText("e.g. KC1VXV")
         self.ed_mygrid.setPlaceholderText("e.g. FN42")
@@ -323,9 +383,8 @@ class MainWindow(QMainWindow):
         self.cb_preset.addItems(list(PRESETS))
         self.cb_preset.setToolTip("Text to put on the picture. Each preset remembers your edits.")
         self.ed_top, self.ed_bottom = QLineEdit(), QLineEdit()
-        tip = "Placeholders: " + " ".join("{" + m + "}" for m in
-                                         ["MY_CALL", "MY_GRID", "DX_CALL", "RST_SENT", "RST_RCVD",
-                                          "FREQ", "BAND", "MODE", "UTC", "DATE"])
+        tip = ("Placeholders: " + " ".join("{" + m + "}" for m in MACROS)
+               + "\n{DX_NAME}, {DX_QTH} and {DX_GRID} come from QRZ.com (QRZ… button)")
         for ed in (self.ed_top, self.ed_bottom):
             ed.setToolTip(tip)
         b_reset = QPushButton("Reset")
@@ -388,15 +447,26 @@ class MainWindow(QMainWindow):
 
     def _build_qso_box(self) -> QGroupBox:
         box = QGroupBox("Contact")
-        h = QHBoxLayout(box)
+        outer = QVBoxLayout(box)
+        outer.setSpacing(4)
+        top, h = QHBoxLayout(), QHBoxLayout()
+        outer.addLayout(top)
+        outer.addLayout(h)
         self.ed_dx = QLineEdit()
         self.ed_dx.setPlaceholderText("Call read off their picture")
         self.ed_dx.setMinimumWidth(160)
         self.ed_dx.setStyleSheet("font-size:15px; font-weight:bold;")
         self.ed_dx.textEdited.connect(self._dx_edited)
+        self.lb_dx_info = ElidedLabel()
+        self.lb_dx_info.setStyleSheet("color:#555;")
+        self.lb_dx_info.setMinimumWidth(80)
+        self._qrz_timer = QTimer(self)
+        self._qrz_timer.setSingleShot(True)
+        self._qrz_timer.setInterval(700)
+        self._qrz_timer.timeout.connect(self._qrz_lookup)
         self.ed_rst_s, self.ed_rst_r = QLineEdit("595"), QLineEdit("595")
         for ed in (self.ed_rst_s, self.ed_rst_r):
-            ed.setMaximumWidth(50)
+            ed.setFixedWidth(50)
             ed.textEdited.connect(lambda _: self._update_overlay())
         self.cb_freq = QComboBox()
         self.cb_freq.setEditable(True)
@@ -416,8 +486,9 @@ class MainWindow(QMainWindow):
         b_logdir.setToolTip("The log is an ADIF file you can upload to QRZ or import into HAMRS")
         b_logdir.clicked.connect(lambda: QDesktopServices.openUrl(
             QUrl.fromLocalFile(str(self._ensure_log_dir()))))
-        h.addWidget(QLabel("DX call"))
-        h.addWidget(self.ed_dx)
+        top.addWidget(QLabel("DX call"))
+        top.addWidget(self.ed_dx)
+        top.addWidget(self.lb_dx_info, 1)
         h.addWidget(QLabel("RST sent"))
         h.addWidget(self.ed_rst_s)
         h.addWidget(QLabel("rcvd"))
@@ -453,6 +524,10 @@ class MainWindow(QMainWindow):
                 self._select_text(self.cb_preset, "Reply")   # answering someone
         if not has:
             self.qso_start = None
+        self._set_dx_info(None)
+        if looks_like_call(self.ed_dx.text()) and self._qrz_client() is not None:
+            self.lb_dx_info.setText("…")
+            self._qrz_timer.start()
         self._update_overlay()
 
     @property
@@ -539,12 +614,62 @@ class MainWindow(QMainWindow):
             "MY_CALL": get("ed_mycall").upper(),
             "MY_GRID": get("ed_mygrid"),
             "DX_CALL": get("ed_dx").upper(),
+            "DX_NAME": self.dx_info.name if self.dx_info else "",
+            "THEIR_NAME": self.dx_info.name if self.dx_info else "",
+            "DX_QTH": self.dx_info.qth if self.dx_info else "",
+            "DX_GRID": self.dx_info.grid if self.dx_info else "",
             "RST_SENT": get("ed_rst_s"),
             "RST_RCVD": get("ed_rst_r"),
             "FREQ": f"{freq:.3f}" if freq else "",
             "BAND": band_for(freq),
             "MODE": self.tx_mode.name if hasattr(self, "cb_mode") else "",
         }
+
+    # ------------------------------------------------------------ QRZ lookup
+    def _qrz_client(self) -> QrzClient | None:
+        user = self.settings.value("qrz/user", "")
+        pw = unprotect(self.settings.value("qrz/pass", ""))
+        if not user or not pw:
+            return None
+        if self._qrz is None or (self._qrz.username, self._qrz.password) != (user, pw):
+            self._qrz = QrzClient(user, pw)
+        return self._qrz
+
+    def qrz_settings(self):
+        d = QrzDialog(self, self.settings.value("qrz/user", ""),
+                      unprotect(self.settings.value("qrz/pass", "")))
+        if d.exec() == QDialog.DialogCode.Accepted:
+            self.settings.setValue("qrz/user", d.ed_user.text().strip())
+            self.settings.setValue("qrz/pass", protect(d.ed_pass.text()))
+            self._qrz = None
+            if looks_like_call(self.ed_dx.text()):
+                self._qrz_lookup()
+
+    def _qrz_lookup(self):
+        call = self.ed_dx.text().strip().upper()
+        client = self._qrz_client()
+        if client is None or not looks_like_call(call):
+            return
+        w = QrzWorker(client, call)
+        w.result.connect(self._qrz_result)
+        w.finished.connect(lambda: self._qrz_workers.discard(w))
+        self._qrz_workers.add(w)
+        w.start()
+
+    def _qrz_result(self, call: str, info, err: str):
+        if call != self.ed_dx.text().strip().upper():
+            return                                   # the call was changed meanwhile
+        if info is None:
+            self.lb_dx_info.setText(err)
+            self.lb_dx_info.setToolTip(err)
+            return
+        self._set_dx_info(info)
+
+    def _set_dx_info(self, info):
+        self.dx_info = info
+        self.lb_dx_info.setText(info.summary() if info else "")
+        self.lb_dx_info.setToolTip(info.summary() if info else "")
+        self._update_overlay()
 
     def _ensure_log_dir(self) -> Path:
         d = log_file().parent
@@ -561,6 +686,8 @@ class MainWindow(QMainWindow):
                 freq_mhz=parse_mhz(self.cb_freq.currentText()), sstv_mode=self.tx_mode.name,
                 rst_sent=self.ed_rst_s.text().strip(), rst_rcvd=self.ed_rst_r.text().strip(),
                 my_call=self.ed_mycall.text().strip().upper(), my_grid=self.ed_mygrid.text().strip())
+        if self.dx_info and self.dx_info.call == call:
+            q.name, q.qth, q.grid = self.dx_info.full_name, self.dx_info.qth, self.dx_info.grid
         try:
             append_qso(log_file(), q)
         except OSError as e:
@@ -572,6 +699,7 @@ class MainWindow(QMainWindow):
 
     def clear_qso(self):
         self.ed_dx.clear()
+        self._set_dx_info(None)
         self.ed_rst_s.setText("595")
         self.ed_rst_r.setText("595")
         self.qso_start = None

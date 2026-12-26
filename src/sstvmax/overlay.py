@@ -18,8 +18,8 @@ PRESETS: dict[str, tuple[str, str]] = {
     "73": ("{DX_CALL} TNX QSO", "73 DE {MY_CALL}"),
 }
 
-MACROS = ["MY_CALL", "MY_GRID", "DX_CALL", "RST_SENT", "RST_RCVD",
-          "FREQ", "BAND", "MODE", "UTC", "DATE"]
+MACROS = ["MY_CALL", "MY_GRID", "DX_CALL", "DX_NAME", "DX_QTH", "DX_GRID",
+          "RST_SENT", "RST_RCVD", "FREQ", "BAND", "MODE", "UTC", "DATE"]
 
 _MACRO_RE = re.compile(r"\{([A-Z_]+)\}")
 

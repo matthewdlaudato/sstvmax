@@ -23,12 +23,22 @@ def self_test() -> int:
     x = np.concatenate([np.zeros(12000), encode(img, m, 12000), np.zeros(12000)])
     r = decode(x, 12000)
     assert r is not None and r.mode is m, "decode failed"
+    import ssl  # noqa: F401  (HTTPS for QRZ.com is bundled)
+
+    from ..credentials import protect, unprotect
+    from ..qrz import parse_callsign
+    stored = protect("self-test pw")                      # DPAPI on Windows
+    assert unprotect(stored) == "self-test pw", "password storage failed"
+    assert parse_callsign("<QRZDatabase><Callsign><call>N0CALL</call><fname>A</fname>"
+                          "</Callsign></QRZDatabase>").name == "A", "QRZ parse failed"
     app = QApplication(sys.argv)
     app.setApplicationName("SSTVMax-selftest")
     app.setOrganizationName("SSTVMax")
     w = MainWindow()
     w.show()
     app.processEvents()
+    from .main_window import QrzDialog
+    QrzDialog(w).close()
     w.close()
     return 0
 
