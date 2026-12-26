@@ -143,7 +143,7 @@ def tone_spectrogram(track: FreqTrack, win_ms: float = 24.0, hop_ms: float = 1.0
 VIS_MIN_SCORE = 0.35       # mean fraction of window power on the expected tones
 VIS_MAX_SHIFT_HZ = 150.0   # mistuning searched
 VIS_MIN_PART = 0.15        # leader, start bit and stop bit must each reach this
-VIS_BIT_RATIO = 2.0        # each bit's tone must have twice the other's power
+VIS_BIT_RATIO = 3.0        # typical (geometric mean) power ratio of a bit's tone to the other
 
 
 def find_vis(track: FreqTrack, search_from: int = 0) -> VisMatch | None:
@@ -206,7 +206,10 @@ def find_vis(track: FreqTrack, search_from: int = 0) -> VisMatch | None:
         p1 = np.array([P[ti + fr(30 * k + 3), c11] for k in range(1, 9)])
         p0 = np.array([P[ti + fr(30 * k + 3), c13] for k in range(1, 9)])
         bits = [int(v) for v in p1 > p0]
-        decisive = bool(np.all(np.maximum(p1, p0) > VIS_BIT_RATIO * np.minimum(p1, p0)))
+        ratio = np.maximum(p1, p0) / (np.minimum(p1, p0) + 1e-30)
+        # clear bits overall (noise gives near-ties on most bits); one bit can
+        # be weak in a selective fade
+        decisive = bool(np.exp(np.mean(np.log(ratio))) >= VIS_BIT_RATIO and ratio.min() >= 1.2)
         P_lead = P_raw
         if decisive and sum(bits[:7]) % 2 == bits[7]:
             code = sum(b << k for k, b in enumerate(bits[:7]))
@@ -481,14 +484,22 @@ def sync_offset(track: FreqTrack, result: DecodeResult) -> float | None:
     return float(np.clip(peak - SYNC_HZ, -MAX_MISTUNE_HZ, MAX_MISTUNE_HZ))
 
 
-def last_sync_line(track: FreqTrack, result: DecodeResult, upto: int | None = None) -> int:
-    """Index of the last line of a decode whose sync pulse is present (-1 if none)."""
-    n = result.lines_received if upto is None else upto
-    k = np.arange(n)
+def sync_presence(track: FreqTrack, result: DecodeResult) -> np.ndarray:
+    """Per received line: is its sync pulse clearly there, at the fitted position?"""
+    k = np.arange(result.lines_received)
     hit, _ = sync_hits(track, result.sync_a + result.sync_b * k, result.mode,
                        result.freq_offset_hz)
-    idx = np.flatnonzero(hit)
-    return int(idx[-1]) if len(idx) else -1
+    return hit
+
+
+def last_sync_run(hit: np.ndarray, run: int) -> int:
+    """Last line that ends a run of syncs (at least half of `run` lines with a
+    pulse, itself included); -1 if there's none. A stray noise reading that
+    happens to look like a pulse doesn't count as the picture continuing."""
+    for k in range(len(hit) - 1, -1, -1):
+        if hit[k] and hit[max(0, k - run + 1): k + 1].mean() >= 0.5:
+            return k
+    return -1
 
 
 def decode(samples: np.ndarray, rate: int, search_from: int = 0) -> DecodeResult | None:

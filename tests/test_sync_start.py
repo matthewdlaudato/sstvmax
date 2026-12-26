@@ -52,7 +52,7 @@ def test_joined_partway(pattern):
     m = MODES["scottie1"]
     x = encode(pattern, m, R, with_vis=False)
     cut = int((m.preamble_ms + 100 * m.line_ms) * R / 1000)
-    x = add_noise(pad(x[cut:], R, 2, 14), 15, R)
+    x = add_noise(pad(x[cut:], R, 2, 40), 15, R)
     done = [e for e in run(x) if isinstance(e, Finished)]
     assert len(done) == 1
     assert mean_abs_error(pattern.crop((0, 110, 320, 256)), done[0].result.image.crop((0, 110, 320, 256))) < 25
@@ -83,9 +83,55 @@ def test_picture_that_stops_early_is_finished(pattern):
     m = MODES["martin1"]
     x = encode(pattern, m, R)
     half = int((910 + 128 * m.line_ms) * R / 1000)
-    x = add_noise(pad(x[:half], R, 2, 14), 15, R)
+    x = add_noise(pad(x[:half], R, 2, 40), 15, R)
     done = [e for e in run(x) if isinstance(e, Finished)]
     assert len(done) == 1
     r = done[0].result
     assert 120 <= r.lines_received <= 130
     assert np.asarray(r.image)[140:].max() == 0
+
+
+def _fade(x, start_s, length_s, rate, seed=3):
+    """Replace a stretch of the signal with noise at the same level (a deep fade)."""
+    x = x.copy()
+    a, b = int(start_s * rate), int((start_s + length_s) * rate)
+    x[a:b] = np.random.default_rng(seed).normal(0, np.std(x), b - a) * 0.3
+    return x
+
+
+def test_deep_fade_does_not_split_the_picture(pattern):
+    """A 15 s fade in the middle: one picture, not two halves."""
+    m = MODES["martin1"]
+    x = add_noise(pad(encode(pattern, m, R), R, 2, 3), 15, R)
+    x = _fade(x, 2 + 0.91 + 100 * m.line_ms / 1000, 15, R)
+    events = run(x)
+    done = [e for e in events if isinstance(e, Finished)]
+    assert len(done) == 1
+    r = done[0].result
+    assert r.lines_received == m.height
+    rows = list(range(0, 95)) + list(range(140, 256))           # outside the fade
+    assert rows_error(pattern, r.image, rows) < 25
+
+
+def test_weak_picture_is_not_cut_short(pattern):
+    """Noisy enough that sync readings wander: still one full picture."""
+    m = MODES["scottie1"]
+    x = add_noise(pad(encode(pattern, m, R), R, 2, 3), 3, R)
+    done = [e for e in run(x) if isinstance(e, Finished)]
+    assert len(done) == 1
+    assert done[0].result.lines_received == m.height
+
+
+def test_cut_off_then_quick_reply(pattern):
+    """A picture stops halfway and the reply starts 3 s later: the first is
+    finished (cut short) as the reply's header arrives, and the reply decodes."""
+    m1, m2 = MODES["martin1"], MODES["scottie2"]
+    a = encode(pattern, m1, R)
+    a = a[: int((910 + 120 * m1.line_ms) * R / 1000)]
+    x = np.concatenate([pad(a, R, 2, 3), pad(encode(pattern, m2, R), R, 0, 3)])
+    x = add_noise(x, 15, R)
+    done = [e for e in run(x) if isinstance(e, Finished)]
+    assert [e.result.mode.name for e in done] == ["Martin 1", "Scottie 2"]
+    assert 112 <= done[0].result.lines_received <= 125
+    assert done[1].result.lines_received == m2.height
+    assert mean_abs_error(pattern, done[1].result.image) < 25
