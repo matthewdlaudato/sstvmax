@@ -15,7 +15,7 @@ from PySide6.QtGui import QDesktopServices, QIcon
 from PySide6.QtWidgets import (QComboBox, QDialog, QDialogButtonBox, QFileDialog,
                                QFormLayout, QGridLayout, QGroupBox,
                                QHBoxLayout, QLabel, QLineEdit, QListWidget,
-                               QListWidgetItem, QMainWindow, QMessageBox, QProgressBar,
+                               QListWidgetItem, QMainWindow, QMenu, QMessageBox, QProgressBar,
                                QPushButton, QSlider, QSplitter, QVBoxLayout, QWidget)
 from scipy.io import wavfile
 
@@ -25,7 +25,7 @@ from ..dsp.encoder import vis_tones
 from ..imaging import fit_to_frame
 from ..license import CLASSES, can_transmit, listen_only
 from ..logbook import Qso, append_qso, band_for, parse_mhz
-from ..overlay import MACROS, PRESETS, expand, render
+from ..overlay import INSET_CORNERS, MACROS, PRESETS, expand, render
 from ..radio import (AUDIO_RATE, PTT_METHODS, Ptt, guess_ptt_port, guess_radio_audio,
                      list_audio_devices, list_serial_ports)
 from .widgets import (DropImageView, ElidedLabel, ImageView, LevelMeter, Waterfall,
@@ -191,6 +191,8 @@ class MainWindow(QMainWindow):
         self.tx_image: Image.Image | None = None     # ...with the text overlay
         self.qso_start: datetime | None = None
         self.dx_info = None                            # QrzInfo for the DX call
+        self.inset_image: Image.Image | None = None    # their picture, shown in mine
+        self.rx_shown: Image.Image | None = None       # picture in the Receive view
         self._qrz: QrzClient | None = None
         self._qrz_workers: set = set()
         self._scan_timer = QTimer(self)               # moves the transmit progress line
@@ -306,6 +308,8 @@ class MainWindow(QMainWindow):
         box = QGroupBox("Receive")
         v = QVBoxLayout(box)
         self.rx_view = ImageView("Listening for SSTV…")
+        self.rx_view.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.rx_view.customContextMenuRequested.connect(self._rx_view_menu)
         pics = QHBoxLayout()
         pics.addWidget(self.rx_view, 1)
         # saved pictures: a narrow column beside the picture, newest at the top
@@ -318,6 +322,8 @@ class MainWindow(QMainWindow):
         self.history.setMovement(QListWidget.Movement.Static)
         self.history.setToolTip("Saved pictures: click one to view it")
         self.history.itemClicked.connect(self._history_clicked)
+        self.history.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.history.customContextMenuRequested.connect(self._history_menu)
         pics.addWidget(self.history)
         v.addLayout(pics, 1)
         self.rx_status = ElidedLabel("Listening", Qt.TextElideMode.ElideRight)
@@ -394,6 +400,15 @@ class MainWindow(QMainWindow):
         ov.addWidget(self.cb_preset, 0, 1)
         ov.addWidget(self.ed_top, 0, 2)
         ov.addWidget(b_reset, 0, 3)
+        self.cb_inset = QComboBox()
+        self.cb_inset.addItem("No inset", "")
+        for c in INSET_CORNERS:
+            self.cb_inset.addItem("Inset " + c, c)
+        self.cb_inset.setToolTip("Put a received picture in a corner of yours: right-click a "
+                                 "received picture (or one in the history) and choose "
+                                 "“Put on my picture”. Clear or Log QSO removes it.")
+        self.cb_inset.currentIndexChanged.connect(self._inset_changed)
+        ov.addWidget(self.cb_inset, 1, 3)
         ov.addWidget(self.ed_bottom, 1, 2)
         ov.setColumnStretch(2, 1)
         v.addLayout(ov)
@@ -615,7 +630,6 @@ class MainWindow(QMainWindow):
             "MY_GRID": get("ed_mygrid"),
             "DX_CALL": get("ed_dx").upper(),
             "DX_NAME": self.dx_info.name if self.dx_info else "",
-            "THEIR_NAME": self.dx_info.name if self.dx_info else "",
             "DX_QTH": self.dx_info.qth if self.dx_info else "",
             "DX_GRID": self.dx_info.grid if self.dx_info else "",
             "RST_SENT": get("ed_rst_s"),
@@ -671,6 +685,47 @@ class MainWindow(QMainWindow):
         self.lb_dx_info.setToolTip(info.summary() if info else "")
         self._update_overlay()
 
+    # ------------------------------------------------------------ inset
+    def _history_menu(self, pos):
+        item = self.history.itemAt(pos)
+        if item is None:
+            return
+        path = item.data(Qt.ItemDataRole.UserRole)
+        m = QMenu(self)
+        m.addAction("Put on my picture", lambda: self.set_inset(Image.open(path)))
+        m.exec(self.history.viewport().mapToGlobal(pos))
+
+    def _rx_view_menu(self, pos):
+        if self.rx_shown is None:
+            return
+        img = self.rx_shown.copy()
+        m = QMenu(self)
+        m.addAction("Put on my picture", lambda: self.set_inset(img))
+        m.exec(self.rx_view.mapToGlobal(pos))
+
+    def set_inset(self, img: Image.Image):
+        img.load()
+        self.inset_image = img
+        if not self.cb_inset.currentData():
+            corner = self.settings.value("tx/inset_corner", INSET_CORNERS[0])
+            self._select_data(self.cb_inset, corner if corner in INSET_CORNERS else INSET_CORNERS[0])
+        self._update_overlay()
+
+    def _inset_changed(self, *_):
+        corner = self.cb_inset.currentData()
+        if corner:
+            self.settings.setValue("tx/inset_corner", corner)
+            if self.inset_image is None:
+                self.statusBar().showMessage("Right-click a received picture and choose "
+                                             "“Put on my picture”", 8000)
+        else:
+            self.inset_image = None
+        self._update_overlay()
+
+    def clear_inset(self):
+        self.inset_image = None
+        self.cb_inset.setCurrentIndex(0)
+
     def _ensure_log_dir(self) -> Path:
         d = log_file().parent
         d.mkdir(parents=True, exist_ok=True)
@@ -700,6 +755,7 @@ class MainWindow(QMainWindow):
     def clear_qso(self):
         self.ed_dx.clear()
         self._set_dx_info(None)
+        self.clear_inset()
         self.ed_rst_s.setText("595")
         self.ed_rst_r.setText("595")
         self.qso_start = None
@@ -734,8 +790,10 @@ class MainWindow(QMainWindow):
         if self.fit_image is None or not hasattr(self, "ed_top"):
             return
         v = self._macro_values()
+        corner = self.cb_inset.currentData() if hasattr(self, "cb_inset") else ""
+        inset = self.inset_image if corner else None
         self.tx_image = render(self.fit_image, expand(self.ed_top.text(), v),
-                               expand(self.ed_bottom.text(), v))
+                               expand(self.ed_bottom.text(), v), inset, corner or "bottom left")
         self.tx_view.set_image(self.tx_image)
 
     # ------------------------------------------------------------ devices
@@ -852,12 +910,12 @@ class MainWindow(QMainWindow):
 
     def _rx_progress(self, ev):
         r = ev.result
-        self.rx_view.set_image(r.image)
+        self._show_rx(r.image)
         self.rx_status.setText("Receiving: " + self._describe(r, ev.started_by))
 
     def _rx_finished(self, ev):
         r = ev.result
-        self.rx_view.set_image(r.image)
+        self._show_rx(r.image)
         stamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%SZ")
         base = history_dir() / f"{stamp}_{r.mode.name.replace(' ', '')}"
         try:
@@ -907,7 +965,7 @@ class MainWindow(QMainWindow):
         self._load_history()
 
     def clear_rx(self):
-        self.rx_view.set_image(None)
+        self._show_rx(None)
         self.rx_view.setText("Listening for SSTV…")
         self.rx_status.setText("Listening")
 
@@ -928,9 +986,13 @@ class MainWindow(QMainWindow):
         else:
             self.history.addItem(item)
 
+    def _show_rx(self, img):
+        self.rx_shown = img
+        self.rx_view.set_image(img)
+
     def _history_clicked(self, item):
         path = item.data(Qt.ItemDataRole.UserRole)
-        self.rx_view.set_image(Image.open(path))
+        self._show_rx(Image.open(path))
         self.rx_status.setText(f"Saved picture: {Path(path).name}")
 
     # ------------------------------------------------------------ transmit

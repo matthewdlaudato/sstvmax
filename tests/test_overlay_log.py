@@ -62,3 +62,39 @@ def test_append_writes_header_once(tmp_path):
     text = p.read_text()
     assert text.count("<EOH>") == 1 and text.count("<EOR>") == 2
     assert text.index("<EOH>") < text.index("W1CALL") < text.index("K1CALL")
+
+
+def _inset_box(corner, w=320, h=256):
+    """Region the inset covers (from overlay's sizing), for checking pixels."""
+    margin, tw = max(4, w // 40), w // 3
+    th = round(tw * 256 / 320)
+    fw, fh = tw + 4 * max(1, w // 160), th + 4 * max(1, w // 160)
+    x = margin if "left" in corner else w - margin - fw
+    y = margin if "top" in corner else h - margin - fh
+    return x, y, x + fw, y + fh
+
+
+def test_inset_in_each_corner_and_text_beside_it():
+    import numpy as np
+    from sstvmax.overlay import INSET_CORNERS
+    bg = Image.new("RGB", (320, 256), (40, 90, 160))
+    ins = Image.new("RGB", (320, 256), (200, 40, 40))
+    for corner in INSET_CORNERS:
+        out = np.asarray(render(bg, "CQ CQ DE KC1VXV", "UR 595 FN42 TNX JOHN", ins, corner))
+        x0, y0, x1, y1 = _inset_box(corner)
+        inner = out[y0 + 4: y1 - 4, x0 + 4: x1 - 4]
+        assert (inner == (200, 40, 40)).all(), corner            # inset intact: no text on it
+        assert (out[y0 + 2, x0 + 2:x1 - 2] == 255).all()         # white border (inside 2 px of black)
+        assert (out[y0, x0:x1] == 0).all()                       # black outline
+        # the text on the inset's edge still got drawn (white pixels beside the inset)
+        rows = slice(y0, y1)
+        other = out[rows, x1 + 2:] if "left" in corner else out[rows, :x0 - 2]
+        assert (other == 255).all(axis=2).any(), corner
+
+
+def test_no_inset_unchanged():
+    import numpy as np
+    bg = Image.new("RGB", (320, 256), (40, 90, 160))
+    a = np.asarray(render(bg, "CQ", "FN42"))
+    b = np.asarray(render(bg, "CQ", "FN42", None, "top left"))
+    assert (a == b).all()

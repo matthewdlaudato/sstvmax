@@ -121,9 +121,8 @@ def test_password_round_trip():
 
 def test_macros_and_log_fields():
     info = parse_callsign(N0CALL)
-    vals = {"DX_CALL": "N0CALL", "DX_NAME": info.name, "THEIR_NAME": info.name, "DX_QTH": info.qth}
+    vals = {"DX_CALL": "N0CALL", "DX_NAME": info.name, "DX_QTH": info.qth}
     assert expand("TNX {DX_NAME} IN {DX_QTH}", vals) == "TNX John IN Allentown, PA"
-    assert expand("HI {THEIR_NAME}", vals) == "HI John"
     assert expand("TNX {DX_NAME}", {}) == "TNX"                  # no lookup: tidy, no braces
     now = datetime(2026, 12, 26, 20, 0, tzinfo=timezone.utc)
     rec = adif_record(Qso("N0CALL", now, now, 14.230, "Martin 2",
