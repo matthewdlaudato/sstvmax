@@ -96,9 +96,12 @@ class TxWorker(QThread):
     playing = Signal(float)             # time.monotonic() when audio starts playing
     done = Signal(str)                  # "" on success, else an error message
 
-    def __init__(self, audio: np.ndarray, device_index: int | None, ptt: Ptt):
+    def __init__(self, audio: np.ndarray, device_index: int | None, ptt: Ptt, gain: float = 1.0):
+        """audio at full scale (peak 1.0); gain is applied as it plays and can be
+        changed while transmitting (the Level slider), like WSJT-X's Pwr slider."""
         super().__init__()
         self.audio = audio.astype(np.float32)
+        self.gain = float(gain)
         self.device_index = device_index
         self.ptt = ptt
         self._stop = False
@@ -118,10 +121,16 @@ class TxWorker(QThread):
                 block = AUDIO_RATE // 10
                 n = len(self.audio)
                 self.playing.emit(time.monotonic() + out.latency)
+                g_prev = self.gain
                 for a in range(0, n, block):
                     if self._stop:
                         break
-                    out.write(self.audio[a:a + block])
+                    chunk = self.audio[a:a + block]
+                    g = self.gain
+                    # ramp from the previous level so a slider move doesn't click
+                    ramp = np.linspace(g_prev, g, len(chunk), dtype=np.float32)
+                    out.write(chunk * ramp)
+                    g_prev = g
                     self.progress.emit(min(1.0, (a + block) / n))
             time.sleep(0.1)
         except Exception as e:

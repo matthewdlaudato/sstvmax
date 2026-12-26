@@ -10,8 +10,9 @@ Status: early development, private. See [docs/PLAN.md](docs/PLAN.md).
 2. Run it. It isn't code-signed yet, so SmartScreen will warn: click **More info → Run anyway**.
    No admin rights are needed. Installing a newer version upgrades the old one in place.
 3. In the app, press **Find my radio**, check the devices it picked, then press **Tune**.
-   The radio should key and step through the tones a picture uses. Set **Level** (in dB) so
-   ALC barely moves. Leave SSTVMax's own entry in the Windows volume mixer at 100 and use
+   The radio should key and step through the tones a picture uses. Level works while
+   transmitting: with the radio's meter on **Po**, raise it until power stops rising and ALC
+   just starts to move, then back off a little. Leave SSTVMax's own entry in the Windows volume mixer at 100 and use
    Level instead; very low mixer settings make the audio coarse.
 
 On first start SSTVMax asks for your call, grid and US license class. Before transmitting it

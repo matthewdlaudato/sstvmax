@@ -345,8 +345,9 @@ class MainWindow(QMainWindow):
         self.sl_gain.setSingleStep(1)
         self.sl_gain.setPageStep(6)
         self.sl_gain.setValue(int(round(self._saved_level_db() * 2)))
-        self.sl_gain.setToolTip("Transmit audio level. Press Tune and set this so the radio's ALC "
-                                "barely moves. Arrow keys step 0.5 dB.")
+        self.sl_gain.setToolTip("Transmit audio level; works while transmitting. During Tune, raise it "
+                                "until the radio's power (Po) stops rising and ALC just starts to "
+                                "move, then back off a little. Arrow keys step 0.5 dB.")
         self.lb_gain = QLabel()
         self.lb_gain.setMinimumWidth(52)
         self.sl_gain.valueChanged.connect(self._gain_changed)
@@ -813,6 +814,8 @@ class MainWindow(QMainWindow):
         db = v / 2
         self.lb_gain.setText(f"{db:.1f} dB")
         self.settings.setValue("tx/level_db", db)
+        if getattr(self, "tx", None) is not None:
+            self.tx.gain = self._gain()           # takes effect within ~0.1 s
 
     def _gain(self) -> float:
         return float(10 ** (self.sl_gain.value() / 2 / 20))
@@ -828,7 +831,7 @@ class MainWindow(QMainWindow):
         if not self._check_frequency():
             return
         m = self.tx_mode
-        audio = encode(self.tx_image, m, AUDIO_RATE, gain=self._gain())
+        audio = encode(self.tx_image, m, AUDIO_RATE, gain=1.0)     # Level applied live
         vis_s = (sum(ms for _, ms in vis_tones(m.vis)) + m.preamble_ms) / 1000.0
         self._scan_timing = (vis_s, m.line_ms / 1000.0, m.height)
         self._start_tx(audio, f"Transmitting {m.name}")
@@ -837,7 +840,7 @@ class MainWindow(QMainWindow):
         if not self._check_frequency():
             return
         self._scan_timing = None                   # no progress line for a tone
-        audio = tune_signal(self._gain())
+        audio = tune_signal(1.0)                                  # Level applied live
         self._start_tx(audio, "Tuning: stepping through the SSTV tones")
 
     def _start_tx(self, audio, what: str):
@@ -848,7 +851,7 @@ class MainWindow(QMainWindow):
             return
         if self.rx is not None:
             self.rx.paused = True
-        self.tx = TxWorker(audio, self.cb_out.currentData(), self.ptt)
+        self.tx = TxWorker(audio, self.cb_out.currentData(), self.ptt, gain=self._gain())
         self.tx.progress.connect(lambda f: self.tx_progress.setValue(int(f * 1000)))
         self.tx.done.connect(self._tx_done)
         self.tx.playing.connect(self._tx_playing)
