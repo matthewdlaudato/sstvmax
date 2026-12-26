@@ -124,3 +124,9 @@ def test_middle_line_keeps_clear_of_a_tall_inset():
         inner = out[ys.min() + 2: ys.max() - 1, xs.min() + 2: xs.max() - 1]
         assert (inner == (200, 40, 40)).all(), corner           # no text on the inset
         assert (out[118:138] == 255).all(axis=2).any()          # middle text still drawn
+
+
+def test_adif_tx_power():
+    t = datetime(2026, 12, 26, 18, 0, tzinfo=timezone.utc)
+    assert "<TX_PWR:2>50 " in adif_record(Qso("W1CALL", t, t, 14.23, "Martin 1", tx_pwr="50"))
+    assert "TX_PWR" not in adif_record(Qso("W1CALL", t, t, 14.23, "Martin 1"))

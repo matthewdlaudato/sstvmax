@@ -574,6 +574,12 @@ class MainWindow(QMainWindow):
                                 "the radio: SSTVMax can't read the radio's frequency yet.")
         self.cb_freq.currentTextChanged.connect(self._freq_changed)
         self.lb_band = QLabel()
+        self.ed_pwr = QLineEdit(self.settings.value("qso/power", ""))
+        self.ed_pwr.setFixedWidth(50)
+        self.ed_pwr.setPlaceholderText("W")
+        self.ed_pwr.setToolTip("Your transmit power in watts, for the log (ADIF TX_PWR) and "
+                               "{MY_PWR} on pictures. Kept until you change it.")
+        self.ed_pwr.textEdited.connect(self._pwr_edited)
         b_log = QPushButton("Log QSO")
         b_log.setStyleSheet("font-weight:bold; padding:4px 14px;")
         b_log.clicked.connect(self.log_qso)
@@ -593,6 +599,9 @@ class MainWindow(QMainWindow):
         h.addWidget(QLabel("Freq MHz"))
         h.addWidget(self.cb_freq)
         h.addWidget(self.lb_band)
+        h.addSpacing(8)
+        h.addWidget(QLabel("Power W"))
+        h.addWidget(self.ed_pwr)
         h.addStretch(1)
         h.addWidget(b_clear)
         h.addWidget(b_log)
@@ -719,7 +728,22 @@ class MainWindow(QMainWindow):
             "FREQ": f"{freq:.3f}" if freq else "",
             "BAND": band_for(freq),
             "MODE": self.tx_mode.name if hasattr(self, "cb_mode") else "",
+            "MY_PWR": self._power(),
         }
+
+    def _power(self) -> str:
+        """The Power box as a plain number of watts: '50 W' -> '50'; '' if not a number."""
+        if not hasattr(self, "ed_pwr"):
+            return ""
+        t = self.ed_pwr.text().strip().lower().removesuffix("w").strip().replace(",", ".")
+        try:
+            return t if float(t) > 0 else ""
+        except ValueError:
+            return ""
+
+    def _pwr_edited(self, text: str):
+        self.settings.setValue("qso/power", text.strip())
+        self._update_overlay()
 
     # ------------------------------------------------------------ QRZ lookup
     def _qrz_client(self) -> QrzClient | None:
@@ -892,7 +916,8 @@ class MainWindow(QMainWindow):
         q = Qso(call=call, time_on=self.qso_start or now, time_off=now,
                 freq_mhz=parse_mhz(self.cb_freq.currentText()), sstv_mode=self.tx_mode.name,
                 rst_sent=self.ed_rst_s.text().strip(), rst_rcvd=self.ed_rst_r.text().strip(),
-                my_call=self.ed_mycall.text().strip().upper(), my_grid=self.ed_mygrid.text().strip())
+                my_call=self.ed_mycall.text().strip().upper(), my_grid=self.ed_mygrid.text().strip(),
+                tx_pwr=self._power())
         if self.dx_info and self.dx_info.call == call:
             q.name, q.qth, q.grid = self.dx_info.full_name, self.dx_info.qth, self.dx_info.grid
         try:

@@ -24,6 +24,8 @@ Fill in **My call** and **My grid** once. Text is drawn on the picture you send 
 **Text** preset (CQ / Reply / 73). Each preset has a top, middle and bottom line (the middle one
 starts empty), all editable, with placeholders like `{DX_CALL}`, `{MY_CALL}` and `{RST_SENT}`.
 Putting `{MY_CALL}` in more than one line means a picture that fades partway still shows it. Typing a **DX call** switches CQ to Reply.
+**Power W** (next to Freq) is your transmit power in watts; it stays until you change it, goes in
+the log as TX_PWR, and can go on pictures with `{MY_PWR}`.
 **Log QSO** appends the contact to `Documents\SSTVMax\sstvmax_log.adi` (ADIF, for QRZ/HAMRS).
 
 **QRZ…** (Radio section) takes your QRZ.com login. Then typing a DX call looks it up and shows

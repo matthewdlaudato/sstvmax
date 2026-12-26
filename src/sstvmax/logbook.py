@@ -51,6 +51,7 @@ class Qso:
     name: str = ""              # from QRZ, when looked up
     qth: str = ""
     grid: str = ""
+    tx_pwr: str = ""            # watts, e.g. "50"
 
 
 def _field(name: str, value) -> str:
@@ -73,6 +74,7 @@ def adif_record(q: Qso) -> str:
         _field("MODE", "SSTV"),
         _field("RST_SENT", q.rst_sent),
         _field("RST_RCVD", q.rst_rcvd),
+        _field("TX_PWR", q.tx_pwr),
         _field("NAME", q.name),
         _field("QTH", q.qth),
         _field("GRIDSQUARE", q.grid),
