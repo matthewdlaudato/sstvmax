@@ -29,6 +29,8 @@ IDLE_KEEP_S = 60.0         # audio kept while waiting (to recover a picture's to
 END_GAP_S = 30.0           # syncs gone this long (after being clear) = the sender stopped
 QUIET_S = 3.0              # syncs gone this long: watch for the next transmission
 RUN_LINES = 6              # a "run" of syncs: this many lines, at least half with a pulse
+CONFIRM_LINES = 20         # a picture started from syncs is checked after this many lines...
+CONFIRM_FRACTION = 0.4     # ...and dropped unless this fraction of its lines had a pulse
 PRE_ROLL_S = 1.0           # audio kept before the VIS when saving a recording
 END_GRACE_S = 1.0          # wait this long past the expected end before finishing
 
@@ -67,6 +69,11 @@ class Unsupported:
 
 
 @dataclass
+class Abandoned:
+    """A picture started from sync pulses turned out not to be one (noise)."""
+
+
+@dataclass
 class Finished:
     result: DecodeResult
     audio: np.ndarray          # the raw transmission (12 kHz), for saving
@@ -85,6 +92,7 @@ class LiveReceiver:
         self.offset_hz = 0.0
         self.searched_to = 0       # absolute; don't find the same VIS twice
         self.started_by = "VIS"
+        self.confirmed = True
 
     # -- input
     def feed(self, x: np.ndarray) -> None:
@@ -138,6 +146,7 @@ class LiveReceiver:
         self.image_start = start + vis.image_start
         self.offset_hz = vis.freq_offset_hz
         self.started_by = "VIS"
+        self.confirmed = True
         return None
 
     def _find_sync(self, start: int):
@@ -158,6 +167,7 @@ class LiveReceiver:
         self.vis_start = self.image_start
         self.offset_hz = m.freq_offset_hz
         self.started_by = "sync"
+        self.confirmed = False
 
     def _decode(self) -> list:
         mode = self.mode
@@ -173,6 +183,12 @@ class LiveReceiver:
 
         # where this picture's syncs were last clearly present
         hit = sync_presence(track, result)
+        if not self.confirmed and result.lines_received >= CONFIRM_LINES:
+            if hit.mean() < CONFIRM_FRACTION:       # noise that briefly lined up
+                self.mode = None
+                self.searched_to = self.now
+                return [Abandoned()]
+            self.confirmed = True
         last = last_sync_run(hit, RUN_LINES)
         after = seg0 + int(result.sync_a + result.sync_b * (last + 1)) if last >= 0 else self.image_start
         quiet_s = (self.now - after) / self.rate

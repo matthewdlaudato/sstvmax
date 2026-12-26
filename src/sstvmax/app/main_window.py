@@ -51,7 +51,7 @@ def tune_signal(gain: float, rate: int = AUDIO_RATE, seconds: float = TUNE_SECON
     f = np.array(TUNE_TONES_HZ, float)[idx]
     phase = 2 * np.pi * np.cumsum(f) / rate
     return (gain * np.sin(phase)).astype(np.float32)
-SSTV_FREQS = ["14.230", "14.233", "7.171", "7.173", "3.845", "3.730",
+SSTV_FREQS = ["14.230", "14.233", "14.227", "7.171", "7.173", "3.845", "3.730",
               "21.340", "28.680", "145.500"]
 
 
@@ -199,6 +199,10 @@ class MainWindow(QMainWindow):
         self._scan_timer.setInterval(33)
         self._scan_timer.timeout.connect(self._update_scan_line)
         self._scan_timing = None                       # (start, vis_s, line_s, height)
+        self._rx_clear_timer = QTimer(self)            # back to "Listening" after a picture
+        self._rx_clear_timer.setSingleShot(True)
+        self._rx_clear_timer.setInterval(5000)
+        self._rx_clear_timer.timeout.connect(self._rx_back_to_listening)
         self._play_start: float | None = None
 
         central = QWidget()
@@ -898,6 +902,7 @@ class MainWindow(QMainWindow):
         self.rx.progress.connect(self._rx_progress)
         self.rx.finished_image.connect(self._rx_finished)
         self.rx.unsupported.connect(self._rx_unsupported)
+        self.rx.abandoned.connect(self.clear_rx)
         self.rx.recent_audio.connect(self._rx_audio_ready)
         self.rx.error.connect(lambda m: self.statusBar().showMessage(m))
         self.rx.start()
@@ -909,6 +914,7 @@ class MainWindow(QMainWindow):
                 f"slant {r.slant_ppm:+.0f} ppm   tuning {r.freq_offset_hz:+.0f} Hz{how}")
 
     def _rx_progress(self, ev):
+        self._rx_clear_timer.stop()
         r = ev.result
         self._show_rx(r.image)
         self.rx_status.setText("Receiving: " + self._describe(r, ev.started_by))
@@ -927,6 +933,13 @@ class MainWindow(QMainWindow):
         except OSError as e:
             saved = f"   (couldn't save: {e})"
         self.rx_status.setText("Received: " + self._describe(r, ev.started_by) + saved)
+        self._rx_clear_timer.start()          # it's in the history column; clear for the next
+
+    def _rx_back_to_listening(self):
+        """Clear the picture (it's saved and in the history) but keep the
+        'Received: ...' status until the next picture starts."""
+        self._show_rx(None)
+        self.rx_view.setText("Listening for SSTV…")
 
     def _rx_unsupported(self, name: str):
         t = datetime.now(timezone.utc).strftime("%H:%M UTC")
@@ -991,6 +1004,7 @@ class MainWindow(QMainWindow):
         self.rx_view.set_image(img)
 
     def _history_clicked(self, item):
+        self._rx_clear_timer.stop()
         path = item.data(Qt.ItemDataRole.UserRole)
         self._show_rx(Image.open(path))
         self.rx_status.setText(f"Saved picture: {Path(path).name}")

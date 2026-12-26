@@ -89,6 +89,27 @@ class FreqTrack:
         starts = np.asarray(starts)
         return self._to_hz(self.c[starts + length] - self.c[starts])
 
+    def tone_fraction(self, starts, length: int, hz: float):
+        """Fraction of the power over [s, s+length) that sits at hz: a matched
+        filter, near 1 for that tone and about 1/(samples) for noise. Unlike a
+        frequency reading it isn't pulled toward the band centre by noise.
+        Positions are full-rate samples (computed on the ~6 kHz baseband)."""
+        key = int(round(hz))
+        if not hasattr(self, "_tone"):
+            self._tone: dict[int, np.ndarray] = {}
+            p = np.abs(self.zd.astype(np.complex128)) ** 2
+            self._pow = np.concatenate([[0.0], np.cumsum(p)])
+        if key not in self._tone:
+            rd = self.rate / self.dec
+            n = np.arange(len(self.zd))
+            y = self.zd.astype(np.complex128) * np.exp(-2j * np.pi * (key - CENTER_HZ) * n / rd)
+            self._tone[key] = np.concatenate([[0j], np.cumsum(y)])
+        c = self._tone[key]
+        L = max(2, int(round(length / self.dec)))
+        i = np.clip(np.asarray(starts) // self.dec, 0, len(self.zd) - L).astype(int)
+        num = np.abs(c[i + L] - c[i]) ** 2
+        return num / (L * (self._pow[i + L] - self._pow[i]) + 1e-30)
+
     def span_hz(self, a, b):
         """Frequency over [a, b) for fractional positions (any array shape)."""
         a = np.clip(a, 0, self.n)
@@ -250,11 +271,17 @@ def _track_syncs(track: FreqTrack, mode: Mode, image_start: int, offset_hz: floa
             if hi + ns >= n:
                 break
             continue
-        starts = np.arange(lo, hi + 1)
-        m = track.mean_hz(starts, ns) - offset_hz
-        j = int(np.argmin(m))
+        starts = np.arange(lo, hi + 1, track.dec)
+        fr = track.tone_fraction(starts, ns, SYNC_HZ + offset_hz)
+        j = int(np.argmax(fr))
+        pos = float(starts[j])
+        if 0 < j < len(fr) - 1:                     # parabolic peak, sub-step
+            y0, y1, y2 = fr[j - 1], fr[j], fr[j + 1]
+            den = y0 - 2 * y1 + y2
+            if den < 0:
+                pos += 0.5 * (y0 - y2) / den * track.dec
         found_k.append(k)
-        found_pos.append(float(starts[j]))
+        found_pos.append(pos)
         if len(found_k) >= 8:
             b, a = np.polyfit(found_k, found_pos, 1)
         else:
@@ -335,21 +362,21 @@ def decode_from(
 # 1200 Hz pulses at one mode's line period. This catches a picture whose header
 # was missed, or one tuned into partway through.
 #
-# Noise pulls frequency readings toward 1900 Hz, so in noise a reading near
-# 1200 Hz is rare; a steady interfering tone near 1200 Hz reads that way at
-# every position, which the contrast test (pulses at one phase of the line
-# only) rejects.
+# A pulse is judged by the fraction of power at the sync tone (a matched
+# filter), not by a frequency reading, which noise pulls toward the band
+# centre. A steady interfering tone near 1200 Hz looks like a pulse at every
+# position, which the contrast test (pulses at one phase of the line only)
+# rejects.
 
 SYNC_STEP_MS = 0.5         # grid on which sync pulses are looked for
 SYNC_POOL_MS = 1.0         # tolerance on each pulse's position
-SYNC_TOL_HZ = 170.0        # a pulse reads within this of 1200 Hz (covers mistuning)
-SYNC_FINE_HZ = 50.0        # once the mistuning is measured, pulses must agree this well
+SYNC_FRACTION = 0.3        # a pulse: this much of the window's power at the sync tone
 SYNC_SLANT_PPM = 1000.0    # clock error searched
 SYNC_MIN_FRACTION = 0.6    # fraction of lines in the window with a pulse
 SYNC_MAX_BACKGROUND = 0.25 # typical fraction at other phases of the line
 SYNC_WINDOW_S = 8.0        # the pulse train looked for is this long
 SYNC_MIN_LINES = 10
-SYNC_GAP_LINES = 6         # this many lines without a pulse = outside the picture
+SYNC_GAP_LINES = 6         # fewer than half of this many lines with a pulse = outside the picture
 
 
 @dataclass
@@ -362,32 +389,52 @@ class SyncMatch:
 
 def sync_hits(track: FreqTrack, pos, mode: Mode, offset_hz: float | None = None):
     """For sync positions pos (samples): was a sync pulse there, within the
-    pooling tolerance? Returns (hit bool array, pulse frequency or nan).
+    pooling tolerance? Returns (hit bool array, best tone fraction).
 
-    With offset_hz None any pulse within SYNC_TOL_HZ of 1200 Hz counts; with a
-    measured offset the pulse must be within SYNC_FINE_HZ of 1200 + offset."""
+    With offset_hz None, mistuning up to MAX_MISTUNE_HZ is allowed."""
     ms = track.rate / 1000.0
     ns = max(2, int(round(mode.sync_ms * ms)))
     pool = int(round(SYNC_POOL_MS * ms))
     pos = np.asarray(np.round(pos), dtype=int)
     hit = np.zeros(len(pos), dtype=bool)
-    hz = np.full(len(pos), np.nan)
+    best = np.zeros(len(pos))
     ok = (pos - pool >= 0) & (pos + pool + ns <= track.n)
     if not ok.any():
-        return hit, hz
-    centre = SYNC_HZ + (offset_hz or 0.0)
-    tol = SYNC_TOL_HZ if offset_hz is None else SYNC_FINE_HZ
-    best_err = np.full(ok.sum(), np.inf)
-    best_hz = np.full(ok.sum(), np.nan)
-    for d in range(-pool, pool + 1, max(1, pool // 4)):
-        f = track.mean_hz(pos[ok] + d, ns)
-        err = np.abs(f - centre)
-        good = (err < tol) & (err < best_err)
-        best_err[good] = err[good]
-        best_hz[good] = f[good]
-    hit[ok] = ~np.isnan(best_hz)
-    hz[ok] = best_hz
-    return hit, hz
+        return hit, best
+    freqs = _sync_freqs(mode) if offset_hz is None else [SYNC_HZ + offset_hz]
+    b = np.zeros(ok.sum())
+    for f in freqs:
+        for d in range(-pool, pool + 1, max(1, track.dec)):
+            b = np.maximum(b, track.tone_fraction(pos[ok] + d, ns, f))
+    best[ok] = b
+    hit[ok] = b > SYNC_FRACTION
+    return hit, best
+
+
+def _locate_syncs(track: FreqTrack, pos, mode: Mode, offset_hz: float) -> np.ndarray:
+    """Refine sync positions: the peak of the sync matched filter within the
+    pooling tolerance of each."""
+    ms = track.rate / 1000.0
+    ns = max(2, int(round(mode.sync_ms * ms)))
+    pool = int(round(2 * SYNC_POOL_MS * ms))
+    out = []
+    for p in np.asarray(pos, dtype=float):
+        st = np.arange(int(p) - pool, int(p) + pool + 1, track.dec)
+        st = st[(st >= 0) & (st + ns <= track.n)]
+        if len(st) == 0:
+            out.append(p)
+            continue
+        fr = track.tone_fraction(st, ns, SYNC_HZ + offset_hz)
+        out.append(float(st[int(np.argmax(fr))]))
+    return np.array(out)
+
+
+def _sync_freqs(mode: Mode) -> list[float]:
+    """Frequencies to try for a sync pulse of unknown mistuning: spaced so the
+    matched filter (about 1/sync-length wide) never misses one."""
+    step = max(25.0, 300.0 / mode.sync_ms)            # 60 Hz for Martin, 33 for Scottie
+    n = int(np.ceil(MAX_MISTUNE_HZ / step))
+    return [SYNC_HZ + k * step for k in range(-n, n + 1)]
 
 
 def find_sync_start(track: FreqTrack, modes, search_from: int = 0) -> SyncMatch | None:
@@ -405,7 +452,10 @@ def find_sync_start(track: FreqTrack, modes, search_from: int = 0) -> SyncMatch 
         ns = max(2, int(round(mode.sync_ms * ms)))
         ng = int((win_end - ns - win_start) / step)
         gpos = (win_start + np.arange(ng) * step).astype(int)
-        ind = np.abs(track.mean_hz(gpos, ns) - SYNC_HZ) < SYNC_TOL_HZ
+        frac = np.zeros(ng)
+        for f in _sync_freqs(mode):
+            frac = np.maximum(frac, track.tone_fraction(gpos, ns, f))
+        ind = frac > SYNC_FRACTION
         padded = np.concatenate([np.zeros(pool, bool), ind, np.zeros(pool, bool)])
         pooled = np.zeros(ng, dtype=bool)
         for d in range(2 * pool + 1):
@@ -418,41 +468,70 @@ def find_sync_start(track: FreqTrack, modes, search_from: int = 0) -> SyncMatch 
         for e in np.linspace(-SYNC_SLANT_PPM, SYNC_SLANT_PPM, 11) * 1e-6:
             Te = T * (1 + e)
             idx = np.round((phases[:, None] * step + np.arange(n_lines)[None, :] * Te) / step).astype(int)
-            frac = pooled[idx].mean(axis=1)
-            i = int(np.argmax(frac))
-            if np.median(frac) > SYNC_MAX_BACKGROUND:
+            lf = pooled[idx].mean(axis=1)
+            i = int(np.argmax(lf))
+            if np.median(lf) > SYNC_MAX_BACKGROUND:
                 continue                     # 1200 Hz everywhere: not sync pulses
-            if best is None or frac[i] > best[0]:
-                best = (float(frac[i]), mode, Te, win_start + phases[i] * step, n_lines)
+            if best is None or lf[i] > best[0]:
+                best = (float(lf[i]), mode, Te, win_start + phases[i] * step, n_lines)
     if best is None or best[0] < SYNC_MIN_FRACTION:
         return None
     _, mode, Te, p0, n_lines = best
 
-    # the pulses of a real picture agree on frequency; noise readings don't
+    # mistuning: the frequency at which the pulses line up best
     k = np.arange(n_lines)
-    hit, hz = sync_hits(track, p0 + k * Te, mode)
+    hit, _ = sync_hits(track, p0 + k * Te, mode)
     if not hit.any():
         return None
-    offset = float(np.clip(np.median(hz[hit]) - SYNC_HZ, -MAX_MISTUNE_HZ, MAX_MISTUNE_HZ))
+    pos = np.round(p0 + k[hit] * Te).astype(int)
+    ms_ = track.rate / 1000.0
+    ns_ = max(2, int(round(mode.sync_ms * ms_)))
+    cands = np.arange(-MAX_MISTUNE_HZ, MAX_MISTUNE_HZ + 1, 10.0)
+    score = [np.mean(np.max([track.tone_fraction(pos + d, ns_, SYNC_HZ + c)
+                             for d in range(-int(SYNC_POOL_MS * ms_), int(SYNC_POOL_MS * ms_) + 1,
+                                            max(1, track.dec))], axis=0)) for c in cands]
+    offset = float(cands[int(np.argmax(score))])
     hit, _ = sync_hits(track, p0 + k * Te, mode, offset)
     fraction = float(hit.mean())
     if fraction < SYNC_MIN_FRACTION:
         return None
 
-    # walk back to where the pulses began
-    k = np.arange(-int((p0 - max(0, search_from)) / Te), n_lines)
-    hit, _ = sync_hits(track, p0 + k * Te, mode, offset)
-    first, misses = None, 0
-    for j in range(len(k) - 1, -1, -1):
+    # measure the pulses found precisely and fit the line period (the search
+    # grid's period is only good to ~200 ppm, which drifts over many lines)
+    kk = np.flatnonzero(hit)
+    # only the continuous run of pulses ending at the latest one: a stray
+    # noise hit before a gap isn't part of the picture
+    run_start = int(kk[-1])
+    for j in range(int(kk[-1]), -1, -1):
+        if hit[j: j + SYNC_GAP_LINES].mean() < 0.5:
+            break
         if hit[j]:
-            first, misses = j, 0
-        else:
-            misses += 1
-            if misses >= SYNC_GAP_LINES and k[j] < 0:
-                break
-    if first is None:
-        return None
-    first_sync = p0 + k[first] * Te
+            run_start = j
+    kk = kk[kk >= run_start]
+    pk = _locate_syncs(track, p0 + kk * Te, mode, offset)
+    if len(kk) >= 4:
+        Te, p0 = np.polyfit(kk, pk, 1)
+
+    # walk back to where the pulses began, re-fitting as pulses are found
+    fit_k, fit_p = list(kk), list(pk)
+    first = int(kk[0])
+    recent = list(hit[first: first + SYNC_GAP_LINES])   # outcomes, nearest first
+    k = first - 1
+    while True:
+        pred = p0 + k * Te
+        if pred < max(0, search_from):
+            break
+        h, _ = sync_hits(track, [pred], mode, offset)
+        recent = [bool(h[0])] + recent[: SYNC_GAP_LINES - 1]
+        if np.mean(recent) < 0.5:
+            break                                      # pulses have thinned out: before the picture
+        if h[0]:
+            first = k
+            fit_k.append(k)
+            fit_p.append(float(_locate_syncs(track, [pred], mode, offset)[0]))
+            Te, p0 = np.polyfit(fit_k, fit_p, 1)
+        k -= 1
+    first_sync = p0 + first * Te
     image_start = int(round(first_sync - (mode.preamble_ms + mode.sync_offset_ms) * ms))
     return SyncMatch(mode, max(0, image_start), offset, fraction)
 
@@ -477,6 +556,11 @@ def sync_offset(track: FreqTrack, result: DecodeResult) -> float | None:
     f = np.fft.fftfreq(nfft, 1 / rd) + CENTER_HZ
     band = np.flatnonzero(np.abs(f - SYNC_HZ) <= MAX_MISTUNE_HZ + 20)
     c = band[int(np.argmax(spec[band]))]
+    # a real sync tone makes a clear peak inside the range; weak or absent
+    # pulses leave only noise, whose spectrum just slopes toward the band edge
+    # (a short pulse's peak is broad, so compare it with the range edges)
+    if c in (band[0], band[-1]) or spec[c] < 1.2 * max(spec[band[0]], spec[band[-1]]):
+        return None
     y0, y1, y2 = np.log(spec[[c - 1, c, c + 1]] + 1e-30)
     den = y0 - 2 * y1 + y2
     d = 0.5 * (y0 - y2) / den if den != 0 else 0.0

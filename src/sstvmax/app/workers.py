@@ -8,7 +8,8 @@ import time
 import numpy as np
 from PySide6.QtCore import QThread, Signal
 
-from ..dsp.live import RX_RATE, Finished, LiveReceiver, Progress, StreamDecimator, Unsupported
+from ..dsp.live import (RX_RATE, Abandoned, Finished, LiveReceiver, Progress, StreamDecimator,
+                        Unsupported)
 from ..radio import AUDIO_RATE, Ptt
 
 WATERFALL_N = 1024            # FFT size at 12 kHz: ~85 ms per row, 11.7 Hz bins
@@ -25,6 +26,7 @@ class RxWorker(QThread):
     progress = Signal(object)           # Progress (result, started_by)
     finished_image = Signal(object)     # Finished
     unsupported = Signal(str)           # name of a mode heard but not decodable
+    abandoned = Signal()                # a sync-started "picture" turned out to be noise
     recent_audio = Signal(object)       # np.ndarray at RX_RATE, after save_audio()
     status = Signal(str)
     error = Signal(str)
@@ -104,6 +106,8 @@ class RxWorker(QThread):
                             self.finished_image.emit(ev)
                         elif isinstance(ev, Unsupported):
                             self.unsupported.emit(ev.name)
+                        elif isinstance(ev, Abandoned):
+                            self.abandoned.emit()
         finally:
             stream.stop()
             stream.close()

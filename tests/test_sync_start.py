@@ -135,3 +135,19 @@ def test_cut_off_then_quick_reply(pattern):
     assert 112 <= done[0].result.lines_received <= 125
     assert done[1].result.lines_received == m2.height
     assert mean_abs_error(pattern, done[1].result.image) < 25
+
+
+def test_second_headerless_picture_after_a_joined_one(pattern):
+    """What happened on the air: joined a picture partway (no header), and the
+    next one's header was lost too. The first must not hold on, and the second
+    must be caught from its start."""
+    m = MODES["martin1"]
+    first = encode(pattern, m, R, with_vis=False)
+    first = first[int(150 * m.line_ms * R / 1000):]           # tuned in at line 150
+    second = encode(pattern, m, R, with_vis=False)
+    x = np.concatenate([pad(first, R, 2, 4), pad(second, R, 0, 40)])
+    x = add_noise(x, 12, R)
+    done = [e for e in run(x) if isinstance(e, Finished)]
+    assert len(done) == 2
+    assert done[1].result.lines_received == m.height
+    assert mean_abs_error(pattern, done[1].result.image) < 30
