@@ -16,7 +16,7 @@ import numpy as np
 from scipy.signal import butter, sosfilt, sosfilt_zi
 
 from .decoder import DecodeResult, decode_from, demodulate, find_vis
-from .modes import Mode, mode_by_vis
+from .modes import Mode, mode_by_vis, vis_name
 
 RX_RATE = 12000
 
@@ -50,6 +50,12 @@ class StreamDecimator:
 @dataclass
 class Progress:
     result: DecodeResult       # image so far (lines not yet received are black)
+
+
+@dataclass
+class Unsupported:
+    code: int                  # a VIS was heard for a mode we can't decode yet
+    name: str
 
 
 @dataclass
@@ -91,29 +97,32 @@ class LiveReceiver:
     def step(self) -> list:
         events: list = []
         if self.mode is None:
-            self._search()
+            heard = self._search()
+            if heard is not None:
+                events.append(heard)
         if self.mode is not None:
             events.extend(self._decode())
         if self.mode is None:
             self._trim_idle()
         return events
 
-    def _search(self) -> None:
+    def _search(self) -> "Unsupported | None":
         start = max(self.base, self.now - int(SEARCH_WINDOW_S * self.rate), self.searched_to)
         seg = self.buf[start - self.base:]
         if len(seg) < int(1.5 * self.rate):
-            return
+            return None
         vis = find_vis(demodulate(seg, self.rate))
         if vis is None:
-            return
+            return None
         mode = mode_by_vis(vis.code)
         self.searched_to = start + vis.image_start
         if mode is None:
-            return                 # a mode we don't support yet
+            return Unsupported(vis.code, vis_name(vis.code))
         self.mode = mode
         self.vis_start = start + vis.start_bit - int(0.61 * self.rate)
         self.image_start = start + vis.image_start
         self.offset_hz = vis.freq_offset_hz
+        return None
 
     def _decode(self) -> list:
         mode = self.mode

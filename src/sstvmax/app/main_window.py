@@ -31,6 +31,7 @@ from ..radio import (AUDIO_RATE, PTT_METHODS, Ptt, guess_ptt_port, guess_radio_a
 from .widgets import (DropImageView, ElidedLabel, ImageView, LevelMeter, Waterfall,
                       pil_to_qpixmap)
 from .workers import RxWorker, TxWorker
+from ..dsp.live import RX_RATE
 
 IMAGE_FILTER = "Images (*.png *.jpg *.jpeg *.webp *.bmp *.gif *.tif *.tiff)"
 TUNE_SECONDS = 10
@@ -265,6 +266,10 @@ class MainWindow(QMainWindow):
         b_clear = QPushButton("Clear")
         b_clear.setToolTip("Clear the receive picture (saved pictures are kept)")
         b_clear.clicked.connect(self.clear_rx)
+        b_audio = QPushButton("Save audio")
+        b_audio.setToolTip("Save the last 2 minutes of receive audio as a WAV file\n"
+                           "(handy when a picture didn't decode)")
+        b_audio.clicked.connect(self.save_rx_audio)
         b_folder = QPushButton("Open folder")
         b_folder.setToolTip("Open the folder where received pictures are saved")
         b_folder.clicked.connect(lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(history_dir()))))
@@ -276,6 +281,7 @@ class MainWindow(QMainWindow):
         self.lb_folder.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self._show_folder()
         row.addWidget(b_clear)
+        row.addWidget(b_audio)
         row.addSpacing(12)
         row.addWidget(QLabel("Saved to:"))
         row.addWidget(self.lb_folder, 1)
@@ -705,6 +711,8 @@ class MainWindow(QMainWindow):
         self.rx.level.connect(self.meter.set_level)
         self.rx.progress.connect(self._rx_progress)
         self.rx.finished_image.connect(self._rx_finished)
+        self.rx.unsupported.connect(self._rx_unsupported)
+        self.rx.recent_audio.connect(self._rx_audio_ready)
         self.rx.error.connect(lambda m: self.statusBar().showMessage(m))
         self.rx.start()
         self.statusBar().showMessage(f"Listening on {self.cb_in.currentText()}", 5000)
@@ -731,6 +739,30 @@ class MainWindow(QMainWindow):
         except OSError as e:
             saved = f"   (couldn't save: {e})"
         self.rx_status.setText("Received: " + self._describe(r) + saved)
+
+    def _rx_unsupported(self, name: str):
+        t = datetime.now(timezone.utc).strftime("%H:%M UTC")
+        self.rx_status.setText(f"Heard {name} at {t}: SSTVMax can't decode that mode yet")
+
+    def save_rx_audio(self):
+        if self.rx is None:
+            self.statusBar().showMessage("Not receiving: no audio to save", 5000)
+            return
+        self.rx.save_audio()
+
+    def _rx_audio_ready(self, audio):
+        if len(audio) == 0:
+            self.statusBar().showMessage("No audio yet", 5000)
+            return
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%SZ")
+        path = history_dir() / f"{stamp}_audio.wav"
+        try:
+            history_dir().mkdir(parents=True, exist_ok=True)
+            wavfile.write(path, RX_RATE, (np.clip(audio, -1, 1) * 32767).astype(np.int16))
+        except OSError as e:
+            self.statusBar().showMessage(f"Couldn't save audio: {e}", 8000)
+            return
+        self.statusBar().showMessage(f"Saved {len(audio) / RX_RATE:.0f} s of audio: {path}", 10000)
 
     def _show_folder(self):
         self.lb_folder.setText(str(history_dir()))

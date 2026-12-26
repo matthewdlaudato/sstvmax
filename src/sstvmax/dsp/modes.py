@@ -136,6 +136,21 @@ MODES: dict[str, Mode] = {
 }
 
 
+# VIS codes of common modes, so we can say what we heard even if we can't decode it
+VIS_NAMES: dict[int, str] = {
+    0: "Robot 12", 4: "Robot 24", 8: "Robot 36", 12: "Robot 72",
+    40: "Martin 2", 44: "Martin 1", 36: "Martin 3", 32: "Martin 4",
+    56: "Scottie 2", 60: "Scottie 1", 76: "Scottie DX",
+    55: "Wraase SC2-180", 63: "Wraase SC2-120", 59: "Wraase SC2-60",
+    93: "PD50", 99: "PD90", 95: "PD120", 98: "PD160", 96: "PD180", 97: "PD240", 94: "PD290",
+    113: "Pasokon P3", 114: "Pasokon P5", 115: "Pasokon P7",
+}
+
+
+def vis_name(code: int) -> str:
+    return VIS_NAMES.get(code, f"unknown mode (VIS {code})")
+
+
 def mode_by_vis(code: int) -> Mode | None:
     for m in MODES.values():
         if m.vis == code:

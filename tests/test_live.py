@@ -64,3 +64,14 @@ def test_reset_abandons_image(pattern):
     assert rx.receiving
     rx.reset()
     assert not rx.receiving
+
+
+def test_unsupported_mode_is_reported(pattern):
+    from dataclasses import replace
+    from sstvmax.dsp.live import Unsupported
+    fake_pd120 = replace(MODES["martin1"], vis=95)     # a VIS we can't decode yet
+    audio = pad(encode(pattern, fake_pd120, IN_RATE)[: IN_RATE * 3], IN_RATE, 1, 2)
+    events, _ = run(audio)
+    heard = [e for e in events if isinstance(e, Unsupported)]
+    assert [e.name for e in heard] == ["PD120"]
+    assert not any(isinstance(e, (Progress, Finished)) for e in events)

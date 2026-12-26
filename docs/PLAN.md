@@ -31,6 +31,7 @@ CAT control of frequency and mode, flrig and rigctld come in a later phase.
 - 2026-12-25: v0.1.1 saved pictures to Pictures\SSTVMax (Change… button). Matt confirmed on Windows: installer OK, Tune keyed the FT-710.
 - **2026-12-25: v0.2.0 completes Phase 1 features.** Station (My call/grid), text overlay with CQ/Reply/73 presets plus macros and outlined text, contact panel (DX call, RST, freq/band), Log QSO → ADIF in Documents\SSTVMax. Level meter recalibrated (green −60..−10 dBFS).
 - **2026-12-25: v0.3.0.** First-run dialog (call, grid, license class). Station-ID check: warns before sending a picture without My call in its text. US license-class privilege check (Part 97 image segments, whole signal assuming USB, band edges included) warns before Transmit/Tune; out-of-privilege presets are labelled "listen only". "Not US" disables it.
+- 2026-12-26: v0.3.1–0.3.4 layout fixes, TX scan line, TX level in dB and live while transmitting. **v0.3.5:** first live listen on 14.230 heard signals but copied nothing, so RX now reports VIS codes of modes it can't decode ("Heard PD120…") and a Save audio button writes the last 2 min of receive audio.
 - Waiting on: first live received picture, then the first round-trip contact.
 - Not yet built: CAT TX command PTT, QRZ lookup (Phase 2).
 

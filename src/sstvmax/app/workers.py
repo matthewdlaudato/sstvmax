@@ -8,12 +8,13 @@ import time
 import numpy as np
 from PySide6.QtCore import QThread, Signal
 
-from ..dsp.live import RX_RATE, Finished, LiveReceiver, Progress, StreamDecimator
+from ..dsp.live import RX_RATE, Finished, LiveReceiver, Progress, StreamDecimator, Unsupported
 from ..radio import AUDIO_RATE, Ptt
 
 WATERFALL_N = 1024            # FFT size at 12 kHz: ~85 ms per row, 11.7 Hz bins
 WATERFALL_MAX_HZ = 3000.0
 STEP_EVERY_S = 1.0
+KEEP_AUDIO_S = 120.0          # "Save audio" writes this much recent receive audio
 
 
 class RxWorker(QThread):
@@ -23,6 +24,8 @@ class RxWorker(QThread):
     level = Signal(float)               # input level, dBFS
     progress = Signal(object)           # DecodeResult
     finished_image = Signal(object)     # Finished
+    unsupported = Signal(str)           # name of a mode heard but not decodable
+    recent_audio = Signal(object)       # np.ndarray at RX_RATE, after save_audio()
     status = Signal(str)
     error = Signal(str)
 
@@ -32,9 +35,14 @@ class RxWorker(QThread):
         self._q: queue.Queue = queue.Queue()
         self._running = True
         self.paused = False              # set while transmitting
+        self._want_audio = False
 
     def stop(self):
         self._running = False
+
+    def save_audio(self):
+        """Ask for the last KEEP_AUDIO_S of receive audio (emitted as recent_audio)."""
+        self._want_audio = True
 
     def _callback(self, indata, frames, t, flags):
         if not self.paused:
@@ -59,6 +67,9 @@ class RxWorker(QThread):
         nbins = int(WATERFALL_MAX_HZ / (RX_RATE / WATERFALL_N))
         last_step = time.monotonic()
         was_paused = False
+        recent: list[np.ndarray] = []
+        recent_len = 0
+        keep = int(KEEP_AUDIO_S * RX_RATE)
         try:
             while self._running:
                 try:
@@ -72,11 +83,18 @@ class RxWorker(QThread):
                     self.level.emit(20 * np.log10(np.sqrt(np.mean(chunk ** 2)) + 1e-9))
                     y = dec.process(chunk)
                     rx.feed(y)
+                    recent.append(y.astype(np.float32))
+                    recent_len += len(y)
+                    while recent_len - len(recent[0]) >= keep:
+                        recent_len -= len(recent.pop(0))
                     wf_buf = np.concatenate([wf_buf, y])
                     while len(wf_buf) >= WATERFALL_N:
                         seg, wf_buf = wf_buf[:WATERFALL_N], wf_buf[WATERFALL_N:]
                         spec = np.abs(np.fft.rfft(seg * window))[:nbins]
                         self.waterfall_row.emit((20 * np.log10(spec + 1e-9)).astype(np.float32))
+                if self._want_audio:
+                    self._want_audio = False
+                    self.recent_audio.emit(np.concatenate(recent) if recent else np.zeros(0))
                 if time.monotonic() - last_step >= STEP_EVERY_S:
                     last_step = time.monotonic()
                     for ev in rx.step():
@@ -84,6 +102,8 @@ class RxWorker(QThread):
                             self.progress.emit(ev.result)
                         elif isinstance(ev, Finished):
                             self.finished_image.emit(ev)
+                        elif isinstance(ev, Unsupported):
+                            self.unsupported.emit(ev.name)
         finally:
             stream.stop()
             stream.close()
