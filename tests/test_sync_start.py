@@ -1,0 +1,91 @@
+"""Starting a picture from its sync pulses when the VIS header was missed."""
+
+import numpy as np
+import pytest
+
+from impair import add_noise, clock_drift, make_test_pattern, mean_abs_error, mistune, pad
+from sstvmax.dsp import MODES, encode
+from sstvmax.dsp.live import RX_RATE, Finished, LiveReceiver, Progress
+
+R = RX_RATE
+
+
+def run(audio, chunk=1200, step_every=10):
+    rx = LiveReceiver()
+    events = []
+    for i, a in enumerate(range(0, len(audio), chunk)):
+        rx.feed(audio[a:a + chunk])
+        if i % step_every == step_every - 1:
+            events += rx.step()
+    return events
+
+
+def rows_error(a, b, rows):
+    a = np.asarray(a, float)[rows]
+    b = np.asarray(b, float)[rows]
+    return float(np.mean(np.abs(a - b)))
+
+
+@pytest.fixture(scope="module")
+def pattern():
+    return make_test_pattern()
+
+
+@pytest.mark.parametrize("key", ["martin1", "martin2", "scottie1", "scottie2"])
+def test_picture_without_header(pattern, key):
+    """No VIS at all: the picture starts from its syncs, and the top is recovered
+    once the picture ends (it is always mode.height lines long)."""
+    x = encode(pattern, MODES[key], R, with_vis=False)
+    x = mistune(clock_drift(x, 300), 40, R)
+    x = add_noise(pad(x, R, 3, 14), 12, R)
+    done = [e for e in run(x) if isinstance(e, Finished)]
+    assert len(done) == 1
+    e = done[0]
+    assert e.started_by == "sync"
+    assert e.result.mode is MODES[key]
+    assert abs(e.result.freq_offset_hz - 40) < 15
+    assert mean_abs_error(pattern, e.result.image) < 30
+
+
+def test_joined_partway(pattern):
+    """Tuned in after line 100: the lines received land in the right rows."""
+    m = MODES["scottie1"]
+    x = encode(pattern, m, R, with_vis=False)
+    cut = int((m.preamble_ms + 100 * m.line_ms) * R / 1000)
+    x = add_noise(pad(x[cut:], R, 2, 14), 15, R)
+    done = [e for e in run(x) if isinstance(e, Finished)]
+    assert len(done) == 1
+    assert mean_abs_error(pattern.crop((0, 110, 320, 256)), done[0].result.image.crop((0, 110, 320, 256))) < 25
+
+
+def test_header_still_preferred(pattern):
+    x = add_noise(pad(encode(pattern, MODES["martin1"], R), R, 2, 3), 15, R)
+    done = [e for e in run(x) if isinstance(e, Finished)]
+    assert [e.started_by for e in done] == ["VIS"]
+
+
+def test_no_false_start_in_noise():
+    rng = np.random.default_rng(5)
+    x = rng.normal(0, 0.1, R * 120)
+    assert run(x) == []
+
+
+def test_no_false_start_on_steady_tone():
+    """An interfering carrier near 1200 Hz reads like sync at every position."""
+    t = np.arange(R * 60) / R
+    x = add_noise(0.5 * np.sin(2 * np.pi * 1210 * t), 10, R)
+    assert run(x) == []
+
+
+def test_picture_that_stops_early_is_finished(pattern):
+    """The sender stops halfway (VIS heard): finish when the syncs stop, and
+    leave the unsent lines black."""
+    m = MODES["martin1"]
+    x = encode(pattern, m, R)
+    half = int((910 + 128 * m.line_ms) * R / 1000)
+    x = add_noise(pad(x[:half], R, 2, 14), 15, R)
+    done = [e for e in run(x) if isinstance(e, Finished)]
+    assert len(done) == 1
+    r = done[0].result
+    assert 120 <= r.lines_received <= 130
+    assert np.asarray(r.image)[140:].max() == 0

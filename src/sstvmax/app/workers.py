@@ -14,7 +14,7 @@ from ..radio import AUDIO_RATE, Ptt
 WATERFALL_N = 1024            # FFT size at 12 kHz: ~85 ms per row, 11.7 Hz bins
 WATERFALL_MAX_HZ = 3000.0
 STEP_EVERY_S = 1.0
-KEEP_AUDIO_S = 120.0          # "Save audio" writes this much recent receive audio
+KEEP_AUDIO_S = 300.0          # "Save audio" writes this much recent receive audio
 
 
 class RxWorker(QThread):
@@ -22,7 +22,7 @@ class RxWorker(QThread):
 
     waterfall_row = Signal(object)      # np.float32 dB values, 0..3000 Hz
     level = Signal(float)               # input level, dBFS
-    progress = Signal(object)           # DecodeResult
+    progress = Signal(object)           # Progress (result, started_by)
     finished_image = Signal(object)     # Finished
     unsupported = Signal(str)           # name of a mode heard but not decodable
     recent_audio = Signal(object)       # np.ndarray at RX_RATE, after save_audio()
@@ -99,7 +99,7 @@ class RxWorker(QThread):
                     last_step = time.monotonic()
                     for ev in rx.step():
                         if isinstance(ev, Progress):
-                            self.progress.emit(ev.result)
+                            self.progress.emit(ev)
                         elif isinstance(ev, Finished):
                             self.finished_image.emit(ev)
                         elif isinstance(ev, Unsupported):

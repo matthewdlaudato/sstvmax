@@ -44,6 +44,8 @@ class DecodeResult:
     slant_ppm: float           # measured clock error between TX and RX
     lines_synced: int          # lines with a usable sync pulse
     lines_received: int        # lines with audio present at all
+    sync_a: float = 0.0        # fitted sync of line k starts at track sample
+    sync_b: float = 0.0        #   sync_a + sync_b * k
 
 
 # ---------------------------------------------------------------- demodulate
@@ -140,6 +142,8 @@ def tone_spectrogram(track: FreqTrack, win_ms: float = 24.0, hop_ms: float = 1.0
 
 VIS_MIN_SCORE = 0.35       # mean fraction of window power on the expected tones
 VIS_MAX_SHIFT_HZ = 150.0   # mistuning searched
+VIS_MIN_PART = 0.15        # leader, start bit and stop bit must each reach this
+VIS_BIT_RATIO = 2.0        # each bit's tone must have twice the other's power
 
 
 def find_vis(track: FreqTrack, search_from: int = 0) -> VisMatch | None:
@@ -186,6 +190,9 @@ def find_vis(track: FreqTrack, search_from: int = 0) -> VisMatch | None:
             el.append(np.maximum(frac(c11, o), frac(c13, o)))
         el.append(frac(c12, fr(273)))
         score = 0.3 * lead + 0.7 * np.mean(el, axis=0)
+        # every part must be there: a steady tone near 1100-1300 Hz would
+        # otherwise read as a header of all-equal bits (code 0 or 127)
+        score = np.where(np.minimum.reduce([lead, el[0], el[-1]]) > VIS_MIN_PART, score, 0.0)
         better = score > best_score
         best_score[better] = score[better]
         best_shift[better] = sh
@@ -196,9 +203,12 @@ def find_vis(track: FreqTrack, search_from: int = 0) -> VisMatch | None:
         i = cluster[np.argmax(best_score[cluster])]
         ti, sh = int(t[i]), int(best_shift[i])
         c11, c13 = col(VIS_ONE_HZ) + sh, col(VIS_ZERO_HZ) + sh
-        bits = [int(P[ti + fr(30 * k + 3), c11] > P[ti + fr(30 * k + 3), c13]) for k in range(1, 9)]
+        p1 = np.array([P[ti + fr(30 * k + 3), c11] for k in range(1, 9)])
+        p0 = np.array([P[ti + fr(30 * k + 3), c13] for k in range(1, 9)])
+        bits = [int(v) for v in p1 > p0]
+        decisive = bool(np.all(np.maximum(p1, p0) > VIS_BIT_RATIO * np.minimum(p1, p0)))
         P_lead = P_raw
-        if sum(bits[:7]) % 2 == bits[7]:
+        if decisive and sum(bits[:7]) % 2 == bits[7]:
             code = sum(b << k for k, b in enumerate(bits[:7]))
             # fine mistuning: parabolic peak of the averaged leader spectrum
             lead_spec = P_lead[ti + fr(-290): ti - fr(10)].mean(axis=0)
@@ -267,12 +277,19 @@ def _track_syncs(track: FreqTrack, mode: Mode, image_start: int, offset_hz: floa
 # ------------------------------------------------------------------- decode
 
 def decode_from(
-    track: FreqTrack, mode: Mode, image_start: int, offset_hz: float = 0.0
+    track: FreqTrack, mode: Mode, image_start: int, offset_hz: float = 0.0,
+    sync_fit: tuple[float, float, int] | None = None,
 ) -> DecodeResult:
-    """Decode one image whose first line begins at image_start."""
+    """Decode one image whose first line begins at image_start.
+
+    sync_fit (a, b, n_synced) skips sync tracking and uses a known fit: the
+    sync of line k starts at track sample a + b*k."""
     ms = track.rate / 1000.0
     T_nom = mode.line_ms * ms
-    a, b, n_synced = _track_syncs(track, mode, image_start, offset_hz)
+    if sync_fit is None:
+        a, b, n_synced = _track_syncs(track, mode, image_start, offset_hz)
+    else:
+        a, b, n_synced = sync_fit
     scale = b / T_nom
     n = track.n
 
@@ -303,7 +320,175 @@ def decode_from(
         slant_ppm=(scale - 1.0) * 1e6,
         lines_synced=n_synced,
         lines_received=lines_received,
+        sync_a=float(a),
+        sync_b=float(b),
     )
+
+
+# ------------------------------------------------------ start without a VIS
+#
+# A VIS header lasts under a second and is easily lost in a fade. The sync
+# pulses repeat every line, so a picture can also be recognised by a train of
+# 1200 Hz pulses at one mode's line period. This catches a picture whose header
+# was missed, or one tuned into partway through.
+#
+# Noise pulls frequency readings toward 1900 Hz, so in noise a reading near
+# 1200 Hz is rare; a steady interfering tone near 1200 Hz reads that way at
+# every position, which the contrast test (pulses at one phase of the line
+# only) rejects.
+
+SYNC_STEP_MS = 0.5         # grid on which sync pulses are looked for
+SYNC_POOL_MS = 1.0         # tolerance on each pulse's position
+SYNC_TOL_HZ = 170.0        # a pulse reads within this of 1200 Hz (covers mistuning)
+SYNC_FINE_HZ = 50.0        # once the mistuning is measured, pulses must agree this well
+SYNC_SLANT_PPM = 1000.0    # clock error searched
+SYNC_MIN_FRACTION = 0.6    # fraction of lines in the window with a pulse
+SYNC_MAX_BACKGROUND = 0.25 # typical fraction at other phases of the line
+SYNC_WINDOW_S = 8.0        # the pulse train looked for is this long
+SYNC_MIN_LINES = 10
+SYNC_GAP_LINES = 6         # this many lines without a pulse = outside the picture
+
+
+@dataclass
+class SyncMatch:
+    mode: Mode
+    image_start: int       # sample where the first line found begins
+    freq_offset_hz: float
+    fraction: float        # fraction of lines in the window with a pulse
+
+
+def sync_hits(track: FreqTrack, pos, mode: Mode, offset_hz: float | None = None):
+    """For sync positions pos (samples): was a sync pulse there, within the
+    pooling tolerance? Returns (hit bool array, pulse frequency or nan).
+
+    With offset_hz None any pulse within SYNC_TOL_HZ of 1200 Hz counts; with a
+    measured offset the pulse must be within SYNC_FINE_HZ of 1200 + offset."""
+    ms = track.rate / 1000.0
+    ns = max(2, int(round(mode.sync_ms * ms)))
+    pool = int(round(SYNC_POOL_MS * ms))
+    pos = np.asarray(np.round(pos), dtype=int)
+    hit = np.zeros(len(pos), dtype=bool)
+    hz = np.full(len(pos), np.nan)
+    ok = (pos - pool >= 0) & (pos + pool + ns <= track.n)
+    if not ok.any():
+        return hit, hz
+    centre = SYNC_HZ + (offset_hz or 0.0)
+    tol = SYNC_TOL_HZ if offset_hz is None else SYNC_FINE_HZ
+    best_err = np.full(ok.sum(), np.inf)
+    best_hz = np.full(ok.sum(), np.nan)
+    for d in range(-pool, pool + 1, max(1, pool // 4)):
+        f = track.mean_hz(pos[ok] + d, ns)
+        err = np.abs(f - centre)
+        good = (err < tol) & (err < best_err)
+        best_err[good] = err[good]
+        best_hz[good] = f[good]
+    hit[ok] = ~np.isnan(best_hz)
+    hz[ok] = best_hz
+    return hit, hz
+
+
+def find_sync_start(track: FreqTrack, modes, search_from: int = 0) -> SyncMatch | None:
+    """Look for a train of sync pulses in the last SYNC_WINDOW_S of the track,
+    then walk back to where the pulses began."""
+    ms = track.rate / 1000.0
+    win_end = track.n
+    win_start = win_end - int(SYNC_WINDOW_S * 1000 * ms)
+    if win_start < max(0, search_from):
+        return None
+    step = SYNC_STEP_MS * ms
+    pool = max(1, int(round(SYNC_POOL_MS / SYNC_STEP_MS)))
+    best = None
+    for mode in modes:
+        ns = max(2, int(round(mode.sync_ms * ms)))
+        ng = int((win_end - ns - win_start) / step)
+        gpos = (win_start + np.arange(ng) * step).astype(int)
+        ind = np.abs(track.mean_hz(gpos, ns) - SYNC_HZ) < SYNC_TOL_HZ
+        padded = np.concatenate([np.zeros(pool, bool), ind, np.zeros(pool, bool)])
+        pooled = np.zeros(ng, dtype=bool)
+        for d in range(2 * pool + 1):
+            pooled |= padded[d: d + ng]
+        T = mode.line_ms * ms
+        n_lines = int((ng * step) / (T * (1 + SYNC_SLANT_PPM * 1e-6))) - 1
+        if n_lines < SYNC_MIN_LINES:
+            continue
+        phases = np.arange(int(T / step))
+        for e in np.linspace(-SYNC_SLANT_PPM, SYNC_SLANT_PPM, 11) * 1e-6:
+            Te = T * (1 + e)
+            idx = np.round((phases[:, None] * step + np.arange(n_lines)[None, :] * Te) / step).astype(int)
+            frac = pooled[idx].mean(axis=1)
+            i = int(np.argmax(frac))
+            if np.median(frac) > SYNC_MAX_BACKGROUND:
+                continue                     # 1200 Hz everywhere: not sync pulses
+            if best is None or frac[i] > best[0]:
+                best = (float(frac[i]), mode, Te, win_start + phases[i] * step, n_lines)
+    if best is None or best[0] < SYNC_MIN_FRACTION:
+        return None
+    _, mode, Te, p0, n_lines = best
+
+    # the pulses of a real picture agree on frequency; noise readings don't
+    k = np.arange(n_lines)
+    hit, hz = sync_hits(track, p0 + k * Te, mode)
+    if not hit.any():
+        return None
+    offset = float(np.clip(np.median(hz[hit]) - SYNC_HZ, -MAX_MISTUNE_HZ, MAX_MISTUNE_HZ))
+    hit, _ = sync_hits(track, p0 + k * Te, mode, offset)
+    fraction = float(hit.mean())
+    if fraction < SYNC_MIN_FRACTION:
+        return None
+
+    # walk back to where the pulses began
+    k = np.arange(-int((p0 - max(0, search_from)) / Te), n_lines)
+    hit, _ = sync_hits(track, p0 + k * Te, mode, offset)
+    first, misses = None, 0
+    for j in range(len(k) - 1, -1, -1):
+        if hit[j]:
+            first, misses = j, 0
+        else:
+            misses += 1
+            if misses >= SYNC_GAP_LINES and k[j] < 0:
+                break
+    if first is None:
+        return None
+    first_sync = p0 + k[first] * Te
+    image_start = int(round(first_sync - (mode.preamble_ms + mode.sync_offset_ms) * ms))
+    return SyncMatch(mode, max(0, image_start), offset, fraction)
+
+
+def sync_offset(track: FreqTrack, result: DecodeResult) -> float | None:
+    """Mistuning measured from the sync pulses at their fitted positions: the
+    peak of their averaged spectrum. (Averaging frequency readings instead is
+    pulled toward 1900 Hz by noise; flat noise doesn't move a spectral peak.)"""
+    ms = track.rate / 1000.0
+    dec = track.dec
+    ns = result.mode.sync_ms * ms
+    k = np.arange(result.lines_received)
+    starts = ((result.sync_a + result.sync_b * k + 0.15 * ns) / dec).astype(int)
+    length = max(4, int(0.7 * ns / dec))
+    starts = starts[(starts >= 0) & (starts + length <= len(track.zd))]
+    if len(starts) < 8:
+        return None
+    nfft = 2048
+    rd = track.rate / dec
+    seg = track.zd[starts[:, None] + np.arange(length)[None, :]] * np.hanning(length)
+    spec = (np.abs(np.fft.fft(seg, n=nfft, axis=1)) ** 2).mean(axis=0)
+    f = np.fft.fftfreq(nfft, 1 / rd) + CENTER_HZ
+    band = np.flatnonzero(np.abs(f - SYNC_HZ) <= MAX_MISTUNE_HZ + 20)
+    c = band[int(np.argmax(spec[band]))]
+    y0, y1, y2 = np.log(spec[[c - 1, c, c + 1]] + 1e-30)
+    den = y0 - 2 * y1 + y2
+    d = 0.5 * (y0 - y2) / den if den != 0 else 0.0
+    peak = f[c] + float(np.clip(d, -1, 1)) * (rd / nfft)
+    return float(np.clip(peak - SYNC_HZ, -MAX_MISTUNE_HZ, MAX_MISTUNE_HZ))
+
+
+def last_sync_line(track: FreqTrack, result: DecodeResult, upto: int | None = None) -> int:
+    """Index of the last line of a decode whose sync pulse is present (-1 if none)."""
+    n = result.lines_received if upto is None else upto
+    k = np.arange(n)
+    hit, _ = sync_hits(track, result.sync_a + result.sync_b * k, result.mode,
+                       result.freq_offset_hz)
+    idx = np.flatnonzero(hit)
+    return int(idx[-1]) if len(idx) else -1
 
 
 def decode(samples: np.ndarray, rate: int, search_from: int = 0) -> DecodeResult | None:

@@ -5,7 +5,7 @@ import pytest
 
 from impair import add_noise, clock_drift, make_test_pattern, mean_abs_error, pad
 from sstvmax.dsp import MODES, encode
-from sstvmax.dsp.live import Finished, LiveReceiver, Progress, StreamDecimator
+from sstvmax.dsp.live import IDLE_KEEP_S, Finished, LiveReceiver, Progress, StreamDecimator
 
 IN_RATE = 48000
 
@@ -52,7 +52,7 @@ def test_two_images_back_to_back(pattern):
         assert len(e.audio) / e.rate > e.result.mode.image_ms / 1000   # recording kept
     assert any(isinstance(e, Progress) for e in events)
     assert not rx.receiving
-    assert len(rx.buf) <= 7 * rx.rate                   # memory trimmed while idle
+    assert len(rx.buf) <= (IDLE_KEEP_S + 1) * rx.rate   # memory trimmed while idle
 
 
 def test_reset_abandons_image(pattern):

@@ -29,6 +29,12 @@ Received pictures (and the raw audio of each, for testing) are saved in
 `Pictures\SSTVMax` by default, wherever the app is installed. The Receive panel shows the
 folder; **Change…** picks another one.
 
+Receive decodes Martin 1/2 and Scottie 1/2. A picture starts when its VIS header is heard,
+or, if the header was lost (a fade, or tuning in partway), from its sync pulses after about
+8 seconds; the status line then says "started from sync". A header for a mode SSTVMax
+can't decode yet is reported ("Heard PD120…"). **Save audio** writes the last 5 minutes of
+receive audio to the pictures folder: send that along when a picture didn't decode.
+
 ## Development
 
 ```sh

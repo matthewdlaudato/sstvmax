@@ -13,15 +13,20 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 import numpy as np
+from PIL import Image
 from scipy.signal import butter, sosfilt, sosfilt_zi
 
-from .decoder import DecodeResult, decode_from, demodulate, find_vis
-from .modes import Mode, mode_by_vis, vis_name
+import math
+
+from .decoder import (SYNC_WINDOW_S, DecodeResult, decode_from, demodulate, find_sync_start,
+                      find_vis, last_sync_line, sync_offset)
+from .modes import MODES, Mode, mode_by_vis, vis_name
 
 RX_RATE = 12000
 
 SEARCH_WINDOW_S = 4.0      # the VIS search looks at this much recent audio
-IDLE_KEEP_S = 6.0          # audio kept while waiting for a VIS
+IDLE_KEEP_S = 60.0         # audio kept while waiting (to recover a picture's top)
+END_GAP_S = 10.0           # a picture has ended when its syncs stop for this long
 PRE_ROLL_S = 1.0           # audio kept before the VIS when saving a recording
 END_GRACE_S = 1.0          # wait this long past the expected end before finishing
 
@@ -50,6 +55,7 @@ class StreamDecimator:
 @dataclass
 class Progress:
     result: DecodeResult       # image so far (lines not yet received are black)
+    started_by: str = "VIS"    # "VIS" (header heard) or "sync" (pulses only)
 
 
 @dataclass
@@ -63,6 +69,7 @@ class Finished:
     result: DecodeResult
     audio: np.ndarray          # the raw transmission (12 kHz), for saving
     rate: int
+    started_by: str = "VIS"
 
 
 class LiveReceiver:
@@ -75,6 +82,7 @@ class LiveReceiver:
         self.image_start = 0       # absolute
         self.offset_hz = 0.0
         self.searched_to = 0       # absolute; don't find the same VIS twice
+        self.started_by = "VIS"
 
     # -- input
     def feed(self, x: np.ndarray) -> None:
@@ -113,7 +121,7 @@ class LiveReceiver:
             return None
         vis = find_vis(demodulate(seg, self.rate))
         if vis is None:
-            return None
+            return self._search_sync()
         mode = mode_by_vis(vis.code)
         self.searched_to = start + vis.image_start
         if mode is None:
@@ -122,6 +130,25 @@ class LiveReceiver:
         self.vis_start = start + vis.start_bit - int(0.61 * self.rate)
         self.image_start = start + vis.image_start
         self.offset_hz = vis.freq_offset_hz
+        self.started_by = "VIS"
+        return None
+
+    def _search_sync(self) -> None:
+        """No header: look for a train of sync pulses instead."""
+        start = max(self.base, self.searched_to)
+        tail = max(start, self.now - int((SYNC_WINDOW_S + 1) * self.rate))
+        if find_sync_start(demodulate(self.buf[tail - self.base:], self.rate), MODES.values()) is None:
+            return None
+        # found: search again over all the audio kept, to find where it began
+        seg = self.buf[start - self.base:]
+        m = find_sync_start(demodulate(seg, self.rate), MODES.values())
+        if m is None:
+            return None
+        self.mode = m.mode
+        self.image_start = start + m.image_start
+        self.vis_start = self.image_start
+        self.offset_hz = m.freq_offset_hz
+        self.started_by = "sync"
         return None
 
     def _decode(self) -> list:
@@ -129,19 +156,73 @@ class LiveReceiver:
         pre = int(0.05 * self.rate)
         s = self.image_start - pre - self.base
         seg = self.buf[max(0, s):]
-        result = decode_from(demodulate(seg, self.rate), mode, pre, self.offset_hz)
+        seg0 = self.base + max(0, s)                   # absolute index of seg[0]
+        track = demodulate(seg, self.rate)
+        result = decode_from(track, mode, self.image_start - seg0, self.offset_hz)
+        if self.started_by == "sync" and self._refine_offset(track, result):
+            result = decode_from(track, mode, self.image_start - seg0, self.offset_hz)
         expected_end = self.image_start + int(mode.image_ms * self.rate / 1000)
-        done = (result.lines_received >= mode.height
-                or self.now > expected_end + int(END_GRACE_S * self.rate))
+        gap = math.ceil(END_GAP_S * 1000 / mode.line_ms)
+        last = last_sync_line(track, result)
+        ended = result.lines_received > gap and result.lines_received - 1 - last >= gap
+        done = (result.lines_received >= mode.height or ended
+                or self.now > expected_end + int(END_GAP_S * self.rate))
         if not done:
-            return [Progress(result)]
+            return [Progress(result, self.started_by)]
+        if ended and last >= 0:
+            result = self._finish_early(result, track, seg0, last)
+        end_abs = seg0 + result.end_sample
         # absolute sample positions for the saved recording
         a = max(self.base, self.vis_start - int(PRE_ROLL_S * self.rate))
-        b = min(self.now, self.image_start - pre + result.end_sample + int(0.5 * self.rate))
+        b = min(self.now, end_abs + int(0.5 * self.rate))
         audio = self.buf[a - self.base: b - self.base].copy()
-        self.searched_to = max(self.searched_to, self.image_start - pre + result.end_sample)
+        self.searched_to = max(self.searched_to, end_abs)
         self.mode = None
-        return [Finished(result, audio, self.rate)]
+        return [Finished(result, audio, self.rate, self.started_by)]
+
+    def _refine_offset(self, track, result: DecodeResult) -> bool:
+        """Without a VIS leader to measure, take the tuning from the sync pulses."""
+        new = sync_offset(track, result)
+        if new is None:
+            return False
+        changed = abs(new - self.offset_hz) > 3.0
+        self.offset_hz = new
+        return changed
+
+    def _finish_early(self, result: DecodeResult, track, seg0: int, last: int) -> DecodeResult:
+        """The syncs stopped at line `last`. Blank what follows, and if the
+        picture was started from sync pulses (so its first lines may have been
+        missed), move it so it ends on its final line: Martin and Scottie
+        pictures always have mode.height lines."""
+        mode = result.mode
+        ms = self.rate / 1000.0
+        a, b = result.sync_a, result.sync_b
+        shift = (mode.height - 1) - last
+        if self.started_by == "sync" and shift > 0:
+            a0 = a - b * shift                          # line-0 sync, seg coords
+            start0 = a0 - (mode.preamble_ms + mode.sync_offset_ms) * ms * (b / (mode.line_ms * ms))
+            pre = int(0.05 * self.rate)
+            new_seg0 = max(self.base, int(seg0 + start0) - pre)
+            track = demodulate(self.buf[new_seg0 - self.base:], self.rate)
+            d = seg0 - new_seg0
+            result = decode_from(track, mode, int(seg0 + start0 - new_seg0), self.offset_hz,
+                                 sync_fit=(a0 + d, b, result.lines_synced))
+            missing = int(np.sum(a0 + d + b * np.arange(mode.height) < 0))
+            if missing:                                 # began before the audio we have
+                img = np.array(result.image)
+                img[:missing] = 0
+                result.image = Image.fromarray(img, "RGB")
+            result.start_sample += new_seg0 - seg0      # keep seg0-relative
+            result.end_sample += new_seg0 - seg0
+            self.vis_start = max(self.base, int(seg0 + start0))
+            return result
+        # blank the lines after the signal ended
+        img = np.array(result.image)
+        img[last + 1:] = 0
+        result.image = Image.fromarray(img, "RGB")
+        result.lines_received = last + 1
+        result.end_sample = int(min(result.end_sample, a + b * (last + 1)))
+        return result
 
     def _trim_idle(self) -> None:
         keep = int(IDLE_KEEP_S * self.rate)

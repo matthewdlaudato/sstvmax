@@ -267,7 +267,7 @@ class MainWindow(QMainWindow):
         b_clear.setToolTip("Clear the receive picture (saved pictures are kept)")
         b_clear.clicked.connect(self.clear_rx)
         b_audio = QPushButton("Save audio")
-        b_audio.setToolTip("Save the last 2 minutes of receive audio as a WAV file\n"
+        b_audio.setToolTip("Save the last 5 minutes of receive audio as a WAV file\n"
                            "(handy when a picture didn't decode)")
         b_audio.clicked.connect(self.save_rx_audio)
         b_folder = QPushButton("Open folder")
@@ -717,13 +717,15 @@ class MainWindow(QMainWindow):
         self.rx.start()
         self.statusBar().showMessage(f"Listening on {self.cb_in.currentText()}", 5000)
 
-    def _describe(self, r) -> str:
+    def _describe(self, r, started_by: str = "VIS") -> str:
+        how = "" if started_by == "VIS" else "   (no header heard: started from sync)"
         return (f"{r.mode.name}   line {r.lines_received}/{r.mode.height}   "
-                f"slant {r.slant_ppm:+.0f} ppm   tuning {r.freq_offset_hz:+.0f} Hz")
+                f"slant {r.slant_ppm:+.0f} ppm   tuning {r.freq_offset_hz:+.0f} Hz{how}")
 
-    def _rx_progress(self, r):
+    def _rx_progress(self, ev):
+        r = ev.result
         self.rx_view.set_image(r.image)
-        self.rx_status.setText("Receiving: " + self._describe(r))
+        self.rx_status.setText("Receiving: " + self._describe(r, ev.started_by))
 
     def _rx_finished(self, ev):
         r = ev.result
@@ -738,7 +740,7 @@ class MainWindow(QMainWindow):
             saved = f"   saved {base.name}.png"
         except OSError as e:
             saved = f"   (couldn't save: {e})"
-        self.rx_status.setText("Received: " + self._describe(r) + saved)
+        self.rx_status.setText("Received: " + self._describe(r, ev.started_by) + saved)
 
     def _rx_unsupported(self, name: str):
         t = datetime.now(timezone.utc).strftime("%H:%M UTC")
