@@ -49,6 +49,33 @@ Fill in **My call** and **My grid** once. Text is drawn on the picture you send 
 starts empty), all editable, with placeholders like `{DX_CALL}`, `{MY_CALL}` and `{RST_SENT}`.
 Putting `{MY_CALL}` in more than one line means a picture that fades partway still shows it. Typing a **DX call** switches CQ to Reply.
 
+### Macros
+
+Type these in any text line, braces included, and SSTVMax fills them in when the picture is
+made. A macro with nothing to fill in (no DX call yet, say) simply disappears, and the spacing
+around it is tidied up. Names must be in capitals.
+
+| Macro | What it becomes | Example | Comes from |
+|---|---|---|---|
+| `{MY_CALL}` | Your call sign | `KC1VXV` | **My call** (Radio) |
+| `{MY_GRID}` | Your grid square | `FN42` | **My grid** (Radio) |
+| `{MY_PWR}` | Your transmit power, in watts (the number only; type the W yourself) | `50` | **Power W** (Contact) |
+| `{DX_CALL}` | The other station's call sign | `G0CALL` | **DX call** (Contact) |
+| `{DX_NAME}` | Their first name | `Liz` | QRZ.com lookup |
+| `{DX_QTH}` | Their location | `Leeds, England` | QRZ.com lookup |
+| `{DX_GRID}` | Their grid square | `IO93fs` | QRZ.com lookup |
+| `{RST_SENT}` | The report you're giving them | `595` | **RST sent** (Contact) |
+| `{RST_RCVD}` | The report they gave you | `575` | **rcvd** next to RST sent (Contact) |
+| `{FREQ}` | Frequency in MHz | `14.230` | **Freq MHz** (Contact), or the radio with CAT |
+| `{BAND}` | Band | `20m` | Worked out from the frequency |
+| `{MODE}` | The SSTV mode you're sending | `Martin 1` | **Mode** (Transmit) |
+| `{UTC}` | Time now, UTC | `19:42Z` | Computer clock |
+| `{DATE}` | Date now, UTC | `2026-12-27` | Computer clock |
+
+The QRZ.com macros need the QRZ… login (below); without it they stay empty.
+For example, `{DX_CALL} DE {MY_CALL} UR {RST_SENT} {MY_PWR} W` becomes
+`G0CALL DE KC1VXV UR 595 50 W`.
+
 ### CAT: following the radio's frequency
 
 **CAT…** (Radio section) lets the Freq box follow your radio's VFO, so the band, the privilege
