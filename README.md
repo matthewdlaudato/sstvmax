@@ -9,11 +9,8 @@ Status: early development, private. See [docs/PLAN.md](docs/PLAN.md).
 1. Open the repo's **Releases** page on GitHub and download `SSTVMax-Setup-<version>.exe`.
 2. Run it. It isn't code-signed yet, so SmartScreen will warn: click **More info → Run anyway**.
    No admin rights are needed. Installing a newer version upgrades the old one in place.
-3. In the app, press **Find my radio**, check the devices it picked, then press **Tune**.
-   The radio should key and step through the tones a picture uses. Level works while
-   transmitting: with the radio's meter on **Po**, raise it until power stops rising and ALC
-   just starts to move, then back off a little. Leave SSTVMax's own entry in the Windows volume mixer at 100 and use
-   Level instead; very low mixer settings make the audio coarse.
+3. Leave SSTVMax's own entry in the Windows volume mixer at 100 and set the transmit level in the
+   app instead; very low mixer settings make the audio coarse.
 
 ## Installing on a Mac (testers)
 
@@ -27,22 +24,33 @@ Apple Silicon Macs (M1 and later), macOS 12 or newer.
 3. macOS asks once for the microphone: click **Allow**. That is how SSTVMax hears the radio.
    If you clicked Don't Allow, turn SSTVMax on in **System Settings → Privacy & Security →
    Microphone**. Each new version may ask again.
-4. Radio audio: pick the radio's USB audio codec for input and output. Serial ports appear as
-   `/dev/cu.…` (for example `/dev/cu.usbserial-…` or `/dev/cu.SLAB_USBtoUART`).
-   On older macOS versions a Silicon Labs CP210x radio may need the driver from Silicon Labs.
+4. Serial ports appear as `/dev/cu.…` names (for example `/dev/cu.usbserial-…` or
+   `/dev/cu.SLAB_USBtoUART`) instead of COM numbers. On older macOS versions a Silicon Labs
+   CP210x radio may need the driver from Silicon Labs.
 
-To build the Mac app yourself: `packaging/build-mac.sh` (venv active). It writes
-`dist/SSTVMax.app` and `dist/SSTVMax-<version>-mac-<arch>.dmg`.
+## Using SSTVMax
+
+### First start and radio setup
 
 On first start SSTVMax asks for your call, grid and US license class. Before transmitting it
 warns if your call isn't on the picture, or if the Freq box is outside your privileges
 (it assumes USB and checks the whole signal; choose license “Not US” to turn this off).
 Frequencies you can't transmit on are labelled *listen only*.
 
+Press **Find my radio**, check the audio devices and PTT port it picked, then press **Tune**.
+The radio should key and step through the tones a picture uses. Level works while
+transmitting: with the radio's meter on **Po**, raise it until power stops rising and ALC
+just starts to move, then back off a little.
+
+### Text on your pictures
+
 Fill in **My call** and **My grid** once. Text is drawn on the picture you send from the
 **Text** preset (CQ / Reply / 73). Each preset has a top, middle and bottom line (the middle one
 starts empty), all editable, with placeholders like `{DX_CALL}`, `{MY_CALL}` and `{RST_SENT}`.
 Putting `{MY_CALL}` in more than one line means a picture that fades partway still shows it. Typing a **DX call** switches CQ to Reply.
+
+### CAT: following the radio's frequency
+
 **CAT…** (Radio section) lets the Freq box follow your radio's VFO, so the band, the privilege
 check and the log always match the radio. **Find my radio** looks for it too. SSTVMax only reads the
 frequency and never changes a radio setting. It speaks the text protocol of current Yaesu (FT-710,
@@ -51,9 +59,14 @@ older Yaesu (FT-817/857/897) can be chosen by hand. Only one program can use a r
 time, so close WSJT-X first, or share the radio through rigctld (Hamlib) or flrig, which SSTVMax
 can also connect to. A dot next to the band shows whether the radio is answering.
 
+### Logging
+
 **Power W** (next to Freq) is your transmit power in watts; it stays until you change it, goes in
 the log as TX_PWR, and can go on pictures with `{MY_PWR}`.
-**Log QSO** appends the contact to `Documents\SSTVMax\sstvmax_log.adi` (ADIF, for QRZ/HAMRS).
+**Log QSO** appends the contact to `SSTVMax/sstvmax_log.adi` in your Documents folder (ADIF, for
+QRZ/HAMRS).
+
+### QRZ.com lookup and logbook
 
 **QRZ…** (Radio section) takes your QRZ.com login. Then typing a DX call looks it up and shows
 their name, location and grid; use them on pictures with `{DX_NAME}`,
@@ -68,17 +81,22 @@ The password and API key are stored encrypted for your Windows account (DPAPI), 
 login Keychain on a Mac, and sent only to QRZ.com over HTTPS. **Remove saved login** deletes them
 from the computer.
 
+### Received pictures
+
 To put the other station's picture in yours, right-click their picture (or one in the history)
 and choose **Put on my picture**. It goes in the corner chosen under Reset (bottom left to
 start), and the text line on that edge fits beside it. Clear or Log QSO removes it.
 
 To delete received pictures, right-click one in the history column and choose **Delete**
-(Ctrl- or Shift-click to pick several first, or press the Delete key). The picture and its audio
-go to the Recycle Bin, so a mistake can be undone there.
+(Ctrl-click, ⌘-click on a Mac, or Shift-click to pick several first, or press the Delete key).
+The picture and its audio go to the Recycle Bin (the Trash on a Mac), so a mistake can be undone
+there.
 
 Received pictures (and the raw audio of each, for testing) are saved in
-`Pictures\SSTVMax` by default, wherever the app is installed. The Receive panel shows the
+`SSTVMax` in your Pictures folder by default, wherever the app is installed. The Receive panel shows the
 folder; **Change…** picks another one.
+
+### Modes and missed pictures
 
 Receive (and Transmit) handle Martin 1/2, Scottie 1/2 and Robot 36. A picture starts when its VIS header is heard,
 or, if the header was lost (a fade, or tuning in partway), from its sync pulses after about
@@ -104,8 +122,24 @@ sstvmax-cli decode out.wav
 
 Run the app from source: `sstvmax` (or `python -m sstvmax.app`).
 
+Build the Mac app yourself with `packaging/build-mac.sh` (venv active). It writes
+`dist/SSTVMax.app` and `dist/SSTVMax-<version>-mac-<arch>.dmg`.
+
 ## Releasing
 
 Bump `__version__` in `src/sstvmax/__init__.py` and `version` in `pyproject.toml`, commit,
 then `git tag v<version> && git push --tags`. GitHub Actions tests, builds the Windows
 installer and the Mac disk image, self-tests both packaged apps, and publishes one Release with both.
+
+## License
+
+Copyright © 2026 Matt Laudato (KC1VXV).
+
+SSTVMax is free software: you can redistribute it and/or modify it under the terms of the
+[GNU General Public License](LICENSE) as published by the Free Software Foundation, either
+version 3 of the License, or (at your option) any later version. It is distributed in the hope
+that it will be useful, but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+
+The installers also contain Qt for Python (LGPL-3.0), NumPy, SciPy, Pillow, PortAudio,
+python-sounddevice, pyserial and keyring, each under its own license.

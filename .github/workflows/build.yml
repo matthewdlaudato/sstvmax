@@ -52,7 +52,7 @@ jobs:
       - name: Freeze with PyInstaller
         run: >
           pyinstaller --noconfirm --clean --windowed --name SSTVMax
-          --collect-data sounddevice packaging/launch.py
+          --collect-data sounddevice --add-data "LICENSE;." packaging/launch.py
 
       - name: Self-test the packaged app
         shell: pwsh

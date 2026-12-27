@@ -23,6 +23,7 @@ echo "Self-test passed"
 STAGE=build/dmg
 rm -rf "$STAGE" && mkdir -p "$STAGE"
 cp -R "$APP" "$STAGE/"
+cp LICENSE "$STAGE/LICENSE.txt"
 ln -s /Applications "$STAGE/Applications"
 DMG="dist/SSTVMax-$V-mac-$ARCH.dmg"
 rm -f "$DMG"

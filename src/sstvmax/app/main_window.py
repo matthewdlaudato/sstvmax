@@ -19,7 +19,7 @@ from PySide6.QtWidgets import (QComboBox, QDialog, QDialogButtonBox, QFileDialog
                                QPushButton, QSlider, QSplitter, QVBoxLayout, QWidget)
 from scipy.io import wavfile
 
-from .. import __version__
+from .. import COPYRIGHT, SOURCE_URL, __version__
 from ..dsp import MODES, encode
 from ..dsp.encoder import vis_tones
 from ..imaging import fit_to_frame
@@ -488,6 +488,10 @@ class MainWindow(QMainWindow):
         self.vsplit.setStretchFactor(1, 0)
         root.addWidget(self.vsplit, 1)
         self.setCentralWidget(central)
+        lb_about = QLabel('<a href="#">About</a>')
+        lb_about.setToolTip("Version, license and source code")
+        lb_about.linkActivated.connect(lambda _: self.show_about())
+        self.statusBar().addPermanentWidget(lb_about)
         self._restore_geometry()
 
         self.refresh_devices(first_time=True)
@@ -943,6 +947,20 @@ class MainWindow(QMainWindow):
     def _pwr_edited(self, text: str):
         self.settings.setValue("qso/power", text.strip())
         self._update_overlay()
+
+    def show_about(self):
+        QMessageBox.about(
+            self, "About SSTVMax",
+            f"<h3>SSTVMax {__version__}</h3>"
+            "<p>Slow-scan television for amateur radio.</p>"
+            f"<p>{COPYRIGHT}</p>"
+            "<p>SSTVMax is free software: you can redistribute it and/or modify it under the "
+            "terms of the GNU General Public License as published by the Free Software "
+            "Foundation, either version 3 of the License, or (at your option) any later "
+            "version. It comes with ABSOLUTELY NO WARRANTY. See the "
+            '<a href="https://www.gnu.org/licenses/gpl-3.0.html">GNU GPL</a> for details.</p>'
+            f'<p>Source code: <a href="{SOURCE_URL}">{SOURCE_URL}</a></p>'
+            "<p>Built with Qt (LGPL), NumPy, SciPy, Pillow, PortAudio, pyserial.</p>")
 
     # ------------------------------------------------------------ QRZ lookup
     def _qrz_client(self) -> QrzClient | None:

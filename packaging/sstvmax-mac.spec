@@ -13,7 +13,8 @@ BUNDLE_ID = "org.sstvmax.SSTVMax"
 
 a = Analysis(
     ["launch.py"],
-    datas=collect_data_files("sounddevice"),     # the bundled PortAudio library
+    datas=collect_data_files("sounddevice")      # the bundled PortAudio library
+          + [("../LICENSE", ".")],
     hiddenimports=["keyring.backends.macOS"],
 )
 pyz = PYZ(a.pure)
