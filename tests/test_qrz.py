@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 
 import pytest
 
-from sstvmax.credentials import protect, unprotect
+from sstvmax.credentials import forget, protect, unprotect
 from sstvmax.logbook import Qso, adif_record
 from sstvmax.overlay import expand
 from sstvmax.qrz import QrzClient, QrzError, parse_callsign, parse_session
@@ -113,10 +113,56 @@ def test_not_found_and_bad_login():
         QrzClient("", "", fetch=FakeQrz([])).login()
 
 
-def test_password_round_trip():
+@pytest.fixture
+def fake_keychain(monkeypatch):
+    """A stand-in for the macOS Keychain, so tests never touch the real one."""
+    import sys
+    import types
+
+    import sstvmax.credentials as cred
+
+    store = {}
+    errors = types.ModuleType("keyring.errors")
+
+    class KeyringError(Exception):
+        pass
+
+    class PasswordDeleteError(KeyringError):
+        pass
+
+    errors.KeyringError = KeyringError
+    kr = types.ModuleType("keyring")
+    kr.errors = errors
+    kr.set_password = lambda svc, name, pw: store.__setitem__((svc, name), pw)
+    kr.get_password = lambda svc, name: store.get((svc, name))
+
+    def delete(svc, name):
+        if (svc, name) not in store:
+            raise PasswordDeleteError(name)
+        del store[(svc, name)]
+    kr.delete_password = delete
+    monkeypatch.setitem(sys.modules, "keyring", kr)
+    monkeypatch.setitem(sys.modules, "keyring.errors", errors)
+    monkeypatch.setattr(cred.sys, "platform", "darwin")
+    return store
+
+
+def test_password_round_trip(fake_keychain):
     assert unprotect(protect("s3cret pw")) == "s3cret pw"
     assert protect("") == "" and unprotect("") == ""
     assert unprotect("garbage") == ""
+
+
+def test_keychain_holds_the_secret_not_the_settings(fake_keychain):
+    stored = protect("s3cret pw", "qrz/pass")
+    assert stored == "keychain:qrz/pass" and "s3cret" not in stored
+    assert fake_keychain == {("SSTVMax", "qrz/pass"): "s3cret pw"}
+    assert unprotect(protect("new pw", "qrz/pass")) == "new pw"      # replaced, not added
+    assert len(fake_keychain) == 1
+    forget(stored)
+    assert fake_keychain == {} and unprotect(stored) == ""
+    forget(stored)                                                   # gone already: no error
+    assert protect("", "qrz/pass") == ""                             # clearing also deletes
 
 
 def test_macros_and_log_fields():

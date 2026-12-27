@@ -31,7 +31,7 @@ from ..radio import (AUDIO_RATE, PTT_METHODS, Ptt, guess_ptt_port, guess_radio_a
 from .widgets import (DropImageView, ElidedLabel, ImageView, LevelMeter, Waterfall,
                       pil_to_qpixmap)
 from .workers import CatFinder, CatPoller, QrzUploadWorker, QrzWorker, RxWorker, TxWorker
-from ..credentials import protect, unprotect
+from ..credentials import forget, protect, unprotect
 from ..qrz import QrzClient, QrzError, QrzLogbook
 from ..cat import FLRIG_PORT, RIGCTLD_PORT, CatConfig, CatError, Rig
 from ..dsp.live import RX_RATE
@@ -963,15 +963,17 @@ class MainWindow(QMainWindow):
             return
         self._qrz = None
         if d.removed:
+            for k in ("qrz/pass", "qrz/logbook_key"):
+                forget(self.settings.value(k, ""))
             for k in ("qrz/user", "qrz/pass", "qrz/logbook_key", "qrz/upload"):
                 self.settings.remove(k)
             self._set_dx_info(None)
-            self.statusBar().showMessage("QRZ login removed from this PC", 8000)
+            self.statusBar().showMessage("QRZ login removed from this computer", 8000)
             return
         self.settings.setValue("qrz/user", d.ed_user.text().strip())
-        self.settings.setValue("qrz/pass", protect(d.ed_pass.text()))
+        self.settings.setValue("qrz/pass", protect(d.ed_pass.text(), "qrz/pass"))
         key = d.ed_key.text().strip()
-        self.settings.setValue("qrz/logbook_key", protect(key))
+        self.settings.setValue("qrz/logbook_key", protect(key, "qrz/logbook_key"))
         self.settings.setValue("qrz/upload", bool(key) and d.cb_upload.isChecked())
         if looks_like_call(self.ed_dx.text()):
             self._qrz_lookup()

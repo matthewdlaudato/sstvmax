@@ -15,6 +15,25 @@ Status: early development, private. See [docs/PLAN.md](docs/PLAN.md).
    just starts to move, then back off a little. Leave SSTVMax's own entry in the Windows volume mixer at 100 and use
    Level instead; very low mixer settings make the audio coarse.
 
+## Installing on a Mac (testers)
+
+Apple Silicon Macs (M1 and later), macOS 12 or newer.
+
+1. From the **Releases** page download `SSTVMax-<version>-mac-arm64.dmg`, open it and drag
+   **SSTVMax** onto **Applications**.
+2. Open it from Applications. It isn't notarized by Apple yet, so macOS blocks the first launch
+   ("can't be opened" / "can't check it for malicious software"). Open **System Settings →
+   Privacy & Security**, scroll to the message about SSTVMax and click **Open Anyway**.
+3. macOS asks once for the microphone: click **Allow**. That is how SSTVMax hears the radio.
+   If you clicked Don't Allow, turn SSTVMax on in **System Settings → Privacy & Security →
+   Microphone**. Each new version may ask again.
+4. Radio audio: pick the radio's USB audio codec for input and output. Serial ports appear as
+   `/dev/cu.…` (for example `/dev/cu.usbserial-…` or `/dev/cu.SLAB_USBtoUART`).
+   On older macOS versions a Silicon Labs CP210x radio may need the driver from Silicon Labs.
+
+To build the Mac app yourself: `packaging/build-mac.sh` (venv active). It writes
+`dist/SSTVMax.app` and `dist/SSTVMax-<version>-mac-<arch>.dmg`.
+
 On first start SSTVMax asks for your call, grid and US license class. Before transmitting it
 warns if your call isn't on the picture, or if the Freq box is outside your privileges
 (it assumes USB and checks the whole signal; choose license “Not US” to turn this off).
@@ -45,8 +64,9 @@ The same dialog can also send each logged QSO to your QRZ.com logbook: tick the 
 the logbook's API key (QRZ.com → Logbook → Settings; needs a QRZ subscription). A duplicate is
 reported as already there; a failure is shown, and the contact stays in the ADIF file either way.
 
-The password and API key are stored encrypted for your Windows account (DPAPI) and sent only to
-QRZ.com over HTTPS. **Remove saved login** deletes them from the PC.
+The password and API key are stored encrypted for your Windows account (DPAPI), or in your
+login Keychain on a Mac, and sent only to QRZ.com over HTTPS. **Remove saved login** deletes them
+from the computer.
 
 To put the other station's picture in yours, right-click their picture (or one in the history)
 and choose **Put on my picture**. It goes in the corner chosen under Reset (bottom left to
@@ -88,4 +108,4 @@ Run the app from source: `sstvmax` (or `python -m sstvmax.app`).
 
 Bump `__version__` in `src/sstvmax/__init__.py` and `version` in `pyproject.toml`, commit,
 then `git tag v<version> && git push --tags`. GitHub Actions tests, builds the Windows
-installer, self-tests the packaged app, and publishes a Release.
+installer and the Mac disk image, self-tests both packaged apps, and publishes one Release with both.

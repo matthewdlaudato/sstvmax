@@ -25,10 +25,11 @@ def self_test() -> int:
     assert r is not None and r.mode is m, "decode failed"
     import ssl  # noqa: F401  (HTTPS for QRZ.com is bundled)
 
-    from ..credentials import protect, unprotect
+    from ..credentials import forget, protect, unprotect
     from ..qrz import parse_callsign, parse_logbook_reply
-    stored = protect("self-test pw")                      # DPAPI on Windows
+    stored = protect("self-test pw", "self-test")         # DPAPI / Keychain
     assert unprotect(stored) == "self-test pw", "password storage failed"
+    forget(stored)
     assert parse_callsign("<QRZDatabase><Callsign><call>N0CALL</call><fname>A</fname>"
                           "</Callsign></QRZDatabase>").name == "A", "QRZ parse failed"
     assert parse_logbook_reply("RESULT=OK&COUNT=1")["RESULT"] == "OK", "QRZ logbook parse failed"
