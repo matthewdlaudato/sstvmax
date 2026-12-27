@@ -45,9 +45,9 @@ def test_band_and_freq():
 
 def test_adif_record():
     t = datetime(2026, 12, 25, 18, 5, 9, tzinfo=timezone.utc)
-    q = Qso("W1CALL", t, t, 14.23, "Martin 1", "595", "575", "KC1VXV", "FN42")
+    q = Qso("w1call", t, t, 14.23, "Martin 1", "595", "575", "KC1VXV", "FN42")
     r = adif_record(q)
-    for f in ["<CALL:4>W1CALL", "<QSO_DATE:8>20261225", "<TIME_ON:6>180509", "<BAND:3>20m",
+    for f in ["<CALL:6>W1CALL", "<QSO_DATE:8>20261225", "<TIME_ON:6>180509", "<BAND:3>20m",
               "<FREQ:5>14.23", "<MODE:4>SSTV", "<RST_SENT:3>595", "<RST_RCVD:3>575",
               "<STATION_CALLSIGN:6>KC1VXV", "<MY_GRIDSQUARE:4>FN42", "<COMMENT:8>Martin 1"]:
         assert f in r

@@ -200,8 +200,8 @@ def _book(reply):
 
 def test_logbook_insert_ok():
     book, sent = _book("RESULT=OK&LOGID=1&COUNT=1")
-    assert book.insert("<CALL:4>W1CALL <EOR>") == "added"
-    assert sent == [{"KEY": "KEY-1", "ACTION": "INSERT", "ADIF": "<CALL:4>W1CALL <EOR>"}]
+    assert book.insert("<CALL:6>W1CALL <EOR>") == "added"
+    assert sent == [{"KEY": "KEY-1", "ACTION": "INSERT", "ADIF": "<CALL:6>W1CALL <EOR>"}]
 
 
 def test_logbook_duplicate_is_not_an_error():
