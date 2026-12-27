@@ -26,7 +26,7 @@ N0CALL = f"""<?xml version="1.0" ?>
 <QRZDatabase version="1.34" {NS}>
   <Callsign>
     <call>N0CALL</call><fname>JOHN Q</fname><name>SAMPLE</name>
-    <addr2>ALLENTOWN</addr2><state>PA</state><country>United States</country>
+    <addr2>ANYTOWN</addr2><state>PA</state><country>United States</country>
     <grid>FN20ip</grid>
   </Callsign>
   <Session><Key>abc123</Key></Session>
@@ -72,7 +72,7 @@ def test_parse_us_station():
     assert info.call == "N0CALL"
     assert info.name == "John"
     assert info.full_name == "John Q Sample"
-    assert info.qth == "Allentown, PA"
+    assert info.qth == "Anytown, PA"
     assert info.grid == "FN20ip"
 
 
@@ -88,7 +88,7 @@ def test_parse_prefers_nickname_and_keeps_case():
 def test_lookup_logs_in_once_and_caches():
     fake = FakeQrz([LOGIN_OK, N0CALL])
     c = QrzClient("KC1VXV", "pw", fetch=fake)
-    assert c.lookup("N0CALL").name == "John"
+    assert c.lookup("n0call").name == "John"
     assert c.lookup("N0CALL").name == "John"          # cached: no third request
     assert len(fake.calls) == 2
     assert fake.calls[0]["username"] == "KC1VXV"
@@ -168,13 +168,13 @@ def test_keychain_holds_the_secret_not_the_settings(fake_keychain):
 def test_macros_and_log_fields():
     info = parse_callsign(N0CALL)
     vals = {"DX_CALL": "N0CALL", "DX_NAME": info.name, "DX_QTH": info.qth}
-    assert expand("TNX {DX_NAME} IN {DX_QTH}", vals) == "TNX John IN Allentown, PA"
+    assert expand("TNX {DX_NAME} IN {DX_QTH}", vals) == "TNX John IN Anytown, PA"
     assert expand("TNX {DX_NAME}", {}) == "TNX"                  # no lookup: tidy, no braces
     now = datetime(2026, 12, 26, 20, 0, tzinfo=timezone.utc)
     rec = adif_record(Qso("N0CALL", now, now, 14.230, "Martin 2",
                           name=info.full_name, qth=info.qth, grid=info.grid))
     assert "<NAME:13>John Q Sample" in rec
-    assert "<QTH:13>Allentown, PA" in rec
+    assert "<QTH:11>Anytown, PA" in rec
     assert "<GRIDSQUARE:6>FN20ip" in rec
 
 
