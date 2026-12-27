@@ -24,6 +24,14 @@ Fill in **My call** and **My grid** once. Text is drawn on the picture you send 
 **Text** preset (CQ / Reply / 73). Each preset has a top, middle and bottom line (the middle one
 starts empty), all editable, with placeholders like `{DX_CALL}`, `{MY_CALL}` and `{RST_SENT}`.
 Putting `{MY_CALL}` in more than one line means a picture that fades partway still shows it. Typing a **DX call** switches CQ to Reply.
+**CAT…** (Radio section) lets the Freq box follow your radio's VFO, so the band, the privilege
+check and the log always match the radio. **Find my radio** looks for it too. SSTVMax only reads the
+frequency and never changes a radio setting. It speaks the text protocol of current Yaesu (FT-710,
+FT-991, FTDX10/101), Kenwood, Elecraft and Flex radios, and Icom CI-V (finding the address itself);
+older Yaesu (FT-817/857/897) can be chosen by hand. Only one program can use a radio's port at a
+time, so close WSJT-X first, or share the radio through rigctld (Hamlib) or flrig, which SSTVMax
+can also connect to. A dot next to the band shows whether the radio is answering.
+
 **Power W** (next to Freq) is your transmit power in watts; it stays until you change it, goes in
 the log as TX_PWR, and can go on pictures with `{MY_PWR}`.
 **Log QSO** appends the contact to `Documents\SSTVMax\sstvmax_log.adi` (ADIF, for QRZ/HAMRS).

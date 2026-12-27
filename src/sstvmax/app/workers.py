@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import queue
+import threading
 import time
 
 import numpy as np
@@ -204,3 +205,94 @@ class QrzUploadWorker(QThread):
             self.done.emit(self.call, True, self.book.insert(self.adif))
         except QrzError as e:
             self.done.emit(self.call, False, str(e))
+
+
+class CatFinder(QThread):
+    """Searches for the radio's CAT connection off the GUI thread."""
+
+    progress = Signal(str)
+    found = Signal(object, list)        # CatConfig or None, notes
+
+    def __init__(self, ports, all_ports: bool = False):
+        super().__init__()
+        self.ports = ports
+        self.all_ports = all_ports
+        self._stop = False
+
+    def cancel(self):
+        self._stop = True
+
+    def run(self):
+        from ..cat import find_cat
+
+        cfg, notes = find_cat(self.ports, progress=self.progress.emit,
+                              cancelled=lambda: self._stop, all_ports=self.all_ports)
+        self.found.emit(cfg, notes)
+
+
+class CatPoller(QThread):
+    """Reads the radio's frequency about once a second.
+
+    pause() closes the connection (and returns once it's closed) so PTT can use
+    the same port while transmitting, as it must on radios with one COM port;
+    resume() reconnects. Errors are reported once, then retried quietly."""
+
+    freq = Signal(int)                  # Hz, whenever it changes
+    status = Signal(bool, str)          # connected?, message
+
+    POLL_S = 1.0
+    RETRY_S = 5.0
+
+    def __init__(self, cfg):
+        super().__init__()
+        from ..cat import Rig
+
+        self.cfg = cfg
+        self.rig = Rig(cfg)
+        self._stop = False
+        self._paused = False
+        self._io = threading.Lock()
+        self.connected = False
+
+    def stop(self):
+        self._stop = True
+
+    def pause(self):
+        self._paused = True
+        with self._io:
+            self.rig.close()
+
+    def resume(self):
+        self._paused = False
+
+    def run(self):
+        from ..cat import CatError
+
+        last, ok = None, None
+        while not self._stop:
+            wait = self.POLL_S
+            if not self._paused:
+                with self._io:
+                    if self._paused:
+                        continue
+                    try:
+                        hz = self.rig.read_hz()
+                        if ok is not True:
+                            ok = self.connected = True
+                            self.status.emit(True, self.cfg.describe())
+                        if hz != last:
+                            last = hz
+                            self.freq.emit(hz)
+                    except CatError as e:
+                        self.rig.close()
+                        self.connected = False
+                        if ok is not False:
+                            ok = False
+                            self.status.emit(False, str(e))
+                        last = None
+                        wait = self.RETRY_S
+            end = time.monotonic() + wait
+            while not self._stop and time.monotonic() < end:
+                time.sleep(0.05)
+        with self._io:
+            self.rig.close()
