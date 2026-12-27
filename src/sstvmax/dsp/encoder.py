@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from .modes import LEADER_HZ, SYNC_HZ, Mode, value_to_hz
+from .modes import LEADER_HZ, SYNC_HZ, Mode, rgb_to_ycc, value_to_hz
 
 DEFAULT_RATE = 48000
 
@@ -41,13 +41,26 @@ def _image_tones(mode: Mode, rgb: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     for s in mode.preamble:
         add_tone(s.hz, s.ms)
 
+    if mode.color == "yuv420":
+        luma, cr, cb = rgb_to_ycc(rgb)
+        h = mode.height - mode.height % 2
+        # each line pair shares one R-Y line (sent on the even line) and one
+        # B-Y line (sent on the odd one): the average of the two rows
+        cr2 = (cr[0:h:2] + cr[1:h:2]) / 2
+        cb2 = (cb[0:h:2] + cb[1:h:2]) / 2
+        chroma = np.empty_like(luma)
+        chroma[0:h:2], chroma[1:h:2] = cr2, cb2
+        planes = np.stack([luma, chroma], axis=-1)
+    else:
+        planes = rgb.astype(np.float64)
+
     for y in range(mode.height):
+        odd = y % 2 == 1
         for s in mode.line:
             if s.kind == "tone":
-                add_tone(s.hz, s.ms)
+                add_tone(s.odd_hz if (odd and s.odd_hz is not None) else s.hz, s.ms)
             else:
-                px = rgb[y, :, s.channel].astype(np.float64)
-                freqs.append(value_to_hz(px))
+                freqs.append(value_to_hz(planes[y, :, s.channel]))
                 durs.append(np.full(mode.width, s.ms / mode.width))
     return np.concatenate(freqs), np.concatenate(durs)
 

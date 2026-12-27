@@ -31,11 +31,14 @@ def pattern():
     return make_test_pattern()
 
 
-@pytest.mark.parametrize("key", ["martin1", "martin2", "scottie1", "scottie2"])
+@pytest.mark.parametrize("key", ["martin1", "martin2", "scottie1", "scottie2", "robot36"])
 def test_picture_without_header(pattern, key):
     """No VIS at all: the picture starts from its syncs, and the top is recovered
     once the picture ends (it is always mode.height lines long)."""
-    x = encode(pattern, MODES[key], R, with_vis=False)
+    m = MODES[key]
+    if (m.width, m.height) != pattern.size:
+        pattern = make_test_pattern(m.width, m.height)
+    x = encode(pattern, m, R, with_vis=False)
     x = mistune(clock_drift(x, 300), 40, R)
     x = add_noise(pad(x, R, 3, 14), 12, R)
     done = [e for e in run(x) if isinstance(e, Finished)]
@@ -44,7 +47,22 @@ def test_picture_without_header(pattern, key):
     assert e.started_by == "sync"
     assert e.result.mode is MODES[key]
     assert abs(e.result.freq_offset_hz - 40) < 15
-    assert mean_abs_error(pattern, e.result.image) < 30
+    assert mean_abs_error(pattern, e.result.image) < (45 if key == "robot36" else 30)
+
+
+@pytest.mark.parametrize("lines", [37, 38])
+def test_robot36_joined_on_odd_or_even_line(lines):
+    """Joined a Robot 36 partway: whichever line it starts on, the R-Y and B-Y
+    lines are paired correctly (wrong pairing turns colours purple/green)."""
+    m = MODES["robot36"]
+    pat = make_test_pattern(m.width, m.height)
+    x = encode(pat, m, R, with_vis=False)
+    cut = int((lines * m.line_ms + 40) * R / 1000)
+    x = add_noise(pad(x[cut:], R, 2, 40), 15, R)
+    done = [e for e in run(x) if isinstance(e, Finished)]
+    assert len(done) == 1
+    box = (0, lines + 10, 320, 240)
+    assert mean_abs_error(pat.crop(box), done[0].result.image.crop(box)) < 30
 
 
 def test_joined_partway(pattern):

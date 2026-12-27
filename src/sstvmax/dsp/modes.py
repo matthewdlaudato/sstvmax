@@ -16,6 +16,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
+import numpy as np
+
 SYNC_HZ = 1200.0
 BLACK_HZ = 1500.0
 WHITE_HZ = 2300.0
@@ -23,6 +25,9 @@ LEADER_HZ = 1900.0
 
 # Colour channel indices into an RGB array.
 R, G, B = 0, 1, 2
+# For YUV modes (color == "yuv420", the Robot family), scans carry luminance Y
+# or one chroma line: R-Y on even lines, B-Y on odd lines.
+LUMA, CHROMA = 0, 1
 
 
 def value_to_hz(v):
@@ -45,12 +50,13 @@ class Segment:
     kind: str
     ms: float
     hz: float = 0.0          # for kind == "tone"
-    channel: int = -1        # for kind == "scan": R, G or B
+    channel: int = -1        # for kind == "scan": R, G or B (or LUMA / CHROMA)
     is_sync: bool = False    # the tone the decoder locks onto
+    odd_hz: float | None = None  # a tone that differs on odd lines (Robot separator)
 
 
-def tone(ms, hz, sync=False):
-    return Segment("tone", ms, hz=hz, is_sync=sync)
+def tone(ms, hz, sync=False, odd_hz=None):
+    return Segment("tone", ms, hz=hz, is_sync=sync, odd_hz=odd_hz)
 
 
 def scan(ms, channel):
@@ -65,6 +71,7 @@ class Mode:
     height: int
     line: tuple[Segment, ...]
     preamble: tuple[Segment, ...] = field(default=())
+    color: str = "rgb"       # or "yuv420": Y every line, chroma alternating R-Y / B-Y
 
     @property
     def line_ms(self) -> float:
@@ -144,12 +151,55 @@ MARTIN2 = _rescan(MARTIN1, "Martin 2", 40, 73.216)
 # Scottie 2: Scottie 1 timing with 88.064 ms scans (277.692 ms lines)
 SCOTTIE2 = _rescan(SCOTTIE1, "Scottie 2", 56, 88.064)
 
+# Robot 36 — 240 lines of 150 ms: sync, porch, Y (88 ms), separator, porch,
+# chroma (44 ms). The chroma is R-Y on even lines and B-Y on odd ones, each
+# shared by the line pair; the separator says which (1500 Hz even, 2300 odd).
+ROBOT36 = Mode(
+    name="Robot 36",
+    vis=8,
+    width=320,
+    height=240,
+    color="yuv420",
+    line=(
+        tone(9.0, SYNC_HZ, sync=True),
+        tone(3.0, BLACK_HZ),
+        scan(88.0, LUMA),
+        tone(4.5, BLACK_HZ, odd_hz=WHITE_HZ),
+        tone(1.5, LEADER_HZ),
+        scan(44.0, CHROMA),
+    ),
+)
+
 MODES: dict[str, Mode] = {
     "martin1": MARTIN1,
     "martin2": MARTIN2,
     "scottie1": SCOTTIE1,
     "scottie2": SCOTTIE2,
+    "robot36": ROBOT36,
 }
+
+
+# Robot colour: ITU-R BT.601 studio range (Y 16..235, chroma 16..240 around
+# 128), the same coefficients MMSSTV and slowrx use.
+
+def rgb_to_ycc(rgb):
+    """(..., 3) RGB 0..255 -> Y, R-Y (Cr), B-Y (Cb) arrays, floats 0..255."""
+    rgb = np.asarray(rgb, np.float64)
+    r, g, b = rgb[..., 0], rgb[..., 1], rgb[..., 2]
+    y = 16 + (65.738 * r + 129.057 * g + 25.064 * b) / 256
+    cr = 128 + (112.439 * r - 94.154 * g - 18.285 * b) / 256
+    cb = 128 + (-37.945 * r - 74.494 * g + 112.439 * b) / 256
+    return y, cr, cb
+
+
+def ycc_to_rgb(y, cr, cb):
+    """Inverse of rgb_to_ycc -> (..., 3) uint8 RGB."""
+    y, cr, cb = (np.asarray(v, np.float64) for v in (y, cr, cb))
+    yy = 298.082 * (y - 16)
+    r = (yy + 408.583 * (cr - 128)) / 256
+    g = (yy - 100.291 * (cb - 128) - 208.120 * (cr - 128)) / 256
+    b = (yy + 516.411 * (cb - 128)) / 256
+    return np.clip(np.round(np.stack([r, g, b], axis=-1)), 0, 255).astype(np.uint8)
 
 
 # VIS codes of common modes, so we can say what we heard even if we can't decode it

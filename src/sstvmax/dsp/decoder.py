@@ -24,7 +24,8 @@ from PIL import Image
 from scipy.signal import firwin
 
 from .encoder import VIS_BIT_MS, VIS_ONE_HZ, VIS_ZERO_HZ
-from .modes import LEADER_HZ, SYNC_HZ, Mode, hz_to_value, mode_by_vis
+from .modes import (CHROMA, LEADER_HZ, LUMA, SYNC_HZ, Mode, hz_to_value, mode_by_vis,
+                    ycc_to_rgb)
 
 CENTER_HZ = 1900.0
 LOWPASS_HZ = 1100.0
@@ -323,9 +324,11 @@ def decode_from(
     scale = b / T_nom
     n = track.n
 
-    rgb = np.zeros((mode.height, mode.width, 3), dtype=np.uint8)
+    planes = np.zeros((mode.height, mode.width, 3))
     line_start = a + b * np.arange(mode.height) - mode.sync_offset_ms * ms * scale
     lines_received = 0
+    odd_line = None              # per line: does its separator say "odd"? (Robot)
+    sep_known = None
 
     t = 0.0
     for seg in mode.line:
@@ -334,11 +337,25 @@ def decode_from(
             pos = line_start[:, None] + edges[None, :] * ms * scale      # (H, W+1)
             inside = pos[:, -1] < n
             mean_hz = track.span_hz(pos[:, :-1], pos[:, 1:]) - offset_hz
-            vals = np.clip(np.round(hz_to_value(mean_hz)), 0, 255).astype(np.uint8)
+            vals = np.clip(hz_to_value(mean_hz), 0, 255)
             vals[~inside] = 0
-            rgb[:, :, seg.channel] = vals
+            planes[:, :, seg.channel] = vals
             lines_received = max(lines_received, int(inside.sum()))
+        elif seg.odd_hz is not None:
+            p0 = line_start + (t + 0.2 * seg.ms) * ms * scale
+            p1 = line_start + (t + 0.8 * seg.ms) * ms * scale
+            ok = p1 < n
+            f = np.full(mode.height, np.nan)
+            f[ok] = track.span_hz(p0[ok], p1[ok]) - offset_hz
+            odd_line = np.abs(f - seg.odd_hz) < np.abs(f - seg.hz)
+            odd_line[~ok] = False
+            sep_known = ok
         t += seg.ms
+
+    if mode.color == "yuv420":
+        rgb = _robot_to_rgb(planes, odd_line, sep_known, lines_received)
+    else:
+        rgb = np.round(planes).astype(np.uint8)
 
     end = int(min(n, line_start[-1] + T_nom * scale))
     return DecodeResult(
@@ -353,6 +370,46 @@ def decode_from(
         sync_a=float(a),
         sync_b=float(b),
     )
+
+
+def _smooth_rows(x: np.ndarray, k: int) -> np.ndarray:
+    """Moving average of k pixels along each row (edges repeated)."""
+    pad = np.pad(x, ((0, 0), (k // 2, k // 2)), mode="edge")
+    c = np.cumsum(np.pad(pad, ((0, 0), (1, 0))), axis=1)
+    return (c[:, k:] - c[:, :-k]) / k
+
+
+def _robot_to_rgb(planes, odd_line, known, lines_received) -> np.ndarray:
+    """Luma plus alternating R-Y / B-Y chroma lines -> RGB.
+
+    Line k's chroma is R-Y if k is even. A picture started from its syncs may
+    be a line out, so the separators (1500 Hz before R-Y, 2300 before B-Y)
+    decide by majority whether the pairing is shifted by one."""
+    h = planes.shape[0]
+    # Robot pixels are short (chroma 0.14 ms), shorter than the demodulator can
+    # resolve, so neighbouring values are mostly noise apart: averaging a few
+    # cuts noise by about a third and barely softens a clean picture
+    luma = _smooth_rows(planes[:, :, LUMA], 3)
+    chroma = _smooth_rows(planes[:, :, CHROMA], 5)
+    k = np.arange(h)
+    shift = 0
+    if odd_line is not None:
+        use = known & (k < lines_received)
+        if use.any() and np.mean(odd_line[use] == (k[use] % 2 == 1)) < 0.5:
+            shift = 1
+    cr = np.full_like(luma, 128.0)
+    cb = np.full_like(luma, 128.0)
+    # line k carries R-Y when (k + shift) is even; it and its partner share it
+    for first in range(-shift, h, 2):
+        rows = [r for r in (first, first + 1) if 0 <= r < h]
+        ry, by = first, first + 1
+        if 0 <= ry < h:
+            cr[rows] = chroma[ry]
+        if 0 <= by < h:
+            cb[rows] = chroma[by]
+    rgb = ycc_to_rgb(luma, cr, cb)
+    rgb[k >= lines_received] = 0
+    return rgb
 
 
 # ------------------------------------------------------ start without a VIS
