@@ -33,7 +33,7 @@ from .widgets import (DropImageView, ElidedLabel, ImageView, LevelMeter, Waterfa
 from .workers import CatFinder, CatPoller, QrzUploadWorker, QrzWorker, RxWorker, TxWorker
 from ..credentials import forget, protect, unprotect
 from ..qrz import QrzClient, QrzError, QrzLogbook
-from ..cat import FLRIG_PORT, RIGCTLD_PORT, CatConfig, CatError, Rig
+from ..cat import FLRIG_PORT, RIGCTLD_PORT, CatConfig, CatError, Rig, mhz_text
 from ..dsp.live import RX_RATE
 
 IMAGE_FILTER = "Images (*.png *.jpg *.jpeg *.webp *.bmp *.gif *.tif *.tiff)"
@@ -1374,7 +1374,8 @@ class MainWindow(QMainWindow):
     def _cat_tuned(self, ok: bool, hz: int, msg: str):
         where = self._mhz_text(hz)
         if ok:
-            self.statusBar().showMessage(f"Radio tuned to {where} MHz" + (f", {msg}" if msg else ""),
+            sep = " " if msg.startswith("(") else ", "    # "(was 14.290 MHz)" or "DATA-U (was …)"
+            self.statusBar().showMessage(f"Radio tuned to {where} MHz" + (sep + msg if msg else ""),
                                          8000)
         else:
             self.statusBar().showMessage(f"Couldn't tune the radio to {where} MHz: {msg}", 15000)
@@ -1385,9 +1386,7 @@ class MainWindow(QMainWindow):
 
     @staticmethod
     def _mhz_text(hz: int) -> str:
-        """14230000 -> '14.230', 7171500 -> '7.1715' (at least 3 decimals)."""
-        text = f"{hz / 1e6:.6f}".rstrip("0")
-        return text if len(text.split(".")[1]) >= 3 else f"{hz / 1e6:.3f}"
+        return mhz_text(hz)
 
     def _cat_freq(self, hz: int):
         text = self._mhz_text(hz)

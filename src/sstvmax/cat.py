@@ -108,6 +108,12 @@ YAESU_DATA_U = "C"             # MD0C; on FT-710/991/891, FTDX10/101/3000
 _ID = re.compile(rb"ID(\d{3,4});")
 
 
+def mhz_text(hz: int) -> str:
+    """14230000 -> '14.230', 7171500 -> '7.1715' (at least 3 decimals)."""
+    text = f"{hz / 1e6:.6f}".rstrip("0")
+    return text if len(text.split(".")[1]) >= 3 else f"{hz / 1e6:.3f}"
+
+
 def parse_text_freq(buf: bytes) -> int | None:
     m = _FA.findall(buf)
     return int(m[-1]) if m else None
@@ -236,18 +242,21 @@ def _send(ser, data: bytes) -> None:
         raise CatError(f"Lost the radio connection: {e}") from e
 
 
-def text_tune(ser, hz: int, data_mode: bool) -> str:
+# Each *_tune returns (mode now, mode before): ("", None) when only the frequency
+# is set, before = None when the mode was right already.
+
+def text_tune(ser, hz: int, data_mode: bool) -> tuple[str, str | None]:
     width = text_width(ser)
     if width is None:
         raise CatError("No answer from the radio")
     _send(ser, b"FA%0*d;" % (width, hz))
     if width != 9 or not data_mode:
-        return ""                 # Kenwood/Elecraft data modes differ: frequency only
+        return "", None           # Kenwood/Elecraft data modes differ: frequency only
     m = _MD.findall(_exchange(ser, b"MD0;", lambda b: _MD.search(b) is not None))
     if m and m[-1].decode() == YAESU_DATA_U:
-        return "DATA-U"
+        return "DATA-U", None
     _send(ser, b"MD0" + YAESU_DATA_U.encode() + b";")
-    return "DATA-U (was " + (_YAESU_MODES.get(m[-1].decode(), "?") if m else "?") + ")"
+    return "DATA-U", (_YAESU_MODES.get(m[-1].decode(), "?") if m else "?")
 
 
 _YAESU_MODES = {"1": "LSB", "2": "USB", "3": "CW-U", "4": "FM", "5": "AM", "6": "RTTY-L",
@@ -293,28 +302,32 @@ def _civ_ask(ser, addr: int, cmd: bytes, data: bytes = b"", answer: bytes | None
     return False if civ_reply(buf, addr, b"\xFA") is not None else None
 
 
-def civ_tune(ser, addr: int, hz: int, data_mode: bool) -> str:
+_CIV_MODES = {0x00: "LSB", 0x01: "USB", 0x02: "AM", 0x03: "CW", 0x04: "RTTY", 0x05: "FM",
+              0x06: "WFM", 0x07: "CW-R", 0x08: "RTTY-R", 0x17: "DV"}
+
+
+def civ_tune(ser, addr: int, hz: int, data_mode: bool) -> tuple[str, str | None]:
     if _civ_ask(ser, addr, b"\x05", bcd_le_bytes(hz)) is False:
         raise CatError("The radio refused the frequency")
     if not data_mode:
-        return ""
+        return "", None
     mode = _civ_ask(ser, addr, b"\x04", answer=b"\x04")
-    changed = False
+    before = None
     if not mode or mode[0] != 0x01:                     # 01 = USB
         _civ_ask(ser, addr, b"\x06", b"\x01")
-        changed = True
+        before = _CIV_MODES.get(mode[0], "?") if mode else "?"
     data = _civ_ask(ser, addr, b"\x1A\x06", answer=b"\x1A\x06")
     if data is None:                                    # older radio: no data mode
-        return "USB" + (" (changed)" if changed else "")
+        return "USB", before
     if not data or data[0] == 0x00:
         _civ_ask(ser, addr, b"\x1A\x06", b"\x01\x01")  # data mode on, filter 1
-        changed = True
-    return "USB-D" + (" (changed)" if changed else "")
+        before = before or "USB"
+    return "USB-D", before
 
 
-def yaesu5_tune(ser, hz: int) -> str:
+def yaesu5_tune(ser, hz: int) -> tuple[str, str | None]:
     _send(ser, bytes.fromhex(f"{hz // 10:08d}") + b"\x01")
-    return ""
+    return "", None
 
 
 def civ_probe(ser) -> tuple[int, int] | None:
@@ -354,19 +367,19 @@ def rigctld_read(host: str, port: int, timeout: float = 1.0) -> int:
         raise CatError(f"rigctld said {line or 'nothing'}") from e
 
 
-def rigctld_tune(host: str, port: int, hz: int, data_mode: bool) -> str:
+def rigctld_tune(host: str, port: int, hz: int, data_mode: bool) -> tuple[str, str | None]:
     got = _rigctld(host, port, f"F {hz}")
     if not got or got[0] != "RPRT 0":
         raise CatError(f"rigctld said {got[0] if got else 'nothing'} to the frequency")
     if not data_mode:
-        return ""
+        return "", None
     mode = _rigctld(host, port, "m", lines=2)
     if mode and mode[0] == "PKTUSB":
-        return "PKTUSB"
+        return "PKTUSB", None
     got = _rigctld(host, port, "M PKTUSB 0")
     if not got or got[0] != "RPRT 0":
-        return ""                               # rig without a data mode: frequency only
-    return f"PKTUSB (was {mode[0] if mode else '?'})"
+        return "", None                         # rig without a data mode: frequency only
+    return "PKTUSB", (mode[0] if mode else "?")
 
 
 def _flrig(host: str, port: int, method: str, *args, timeout: float = 1.0):
@@ -393,19 +406,19 @@ def flrig_read(host: str, port: int, timeout: float = 1.0) -> int:
 FLRIG_DATA_MODES = ["DATA-U", "USB-D", "D-USB", "PKTUSB", "DIGU", "USB-DATA", "DATA-USB"]
 
 
-def flrig_tune(host: str, port: int, hz: int, data_mode: bool) -> str:
+def flrig_tune(host: str, port: int, hz: int, data_mode: bool) -> tuple[str, str | None]:
     _flrig(host, port, "rig.set_vfo", float(hz))
     if not data_mode:
-        return ""
+        return "", None
     current = _flrig(host, port, "rig.get_mode")
     if current in FLRIG_DATA_MODES:
-        return current
+        return current, None
     modes = _flrig(host, port, "rig.get_modes") or []
     pick = next((m for m in FLRIG_DATA_MODES if m in modes), None)
     if pick is None:
-        return ""
+        return "", None
     _flrig(host, port, "rig.set_mode", pick)
-    return f"{pick} (was {current})"
+    return pick, str(current)
 
 
 # --------------------------------------------------------------- connection
@@ -453,8 +466,22 @@ class Rig:
         return f
 
     def tune(self, hz: int, data_mode: bool = True) -> str:
-        """Set the VFO to hz and, if data_mode, the radio's SSTV data mode (only
-        when it isn't there already). Returns the mode set, '' for frequency only."""
+        """Read where the radio is, then set the VFO to hz and, if data_mode, the
+        radio's SSTV data mode (only when it isn't there already). Returns e.g.
+        'DATA-U (was 14.290 MHz USB)': the mode set ('' for frequency only) and
+        whatever changed."""
+        before_hz = self.read_hz()            # no radio: CatError, the tune waits
+        mode, before_mode = self._tune(hz, data_mode)
+        was = []
+        if before_hz != hz:
+            was.append(f"{mhz_text(before_hz)} MHz")
+        if before_mode:
+            was.append(before_mode)
+        if was:
+            mode = (mode + " " if mode else "") + f"(was {' '.join(was)})"
+        return mode
+
+    def _tune(self, hz: int, data_mode: bool) -> tuple[str, str | None]:
         c = self.cfg
         if c.kind == "rigctld":
             return rigctld_tune(c.host, c.tcp_port or RIGCTLD_PORT, hz, data_mode)
