@@ -1,8 +1,10 @@
-"""CAT: read the radio's frequency, so the Freq box follows the VFO.
+"""CAT: read the radio's frequency, so the Freq box follows the VFO, and tune it.
 
-SSTVMax only *asks* the radio questions (what's your frequency, who are you);
-it never sends a command that changes a setting, so other programs' setups
-(WSJT-X, fldigi) are untouched. It talks to the radio one of four ways:
+Reading is questions only (what's your frequency, who are you). Tuning (Rig.tune)
+sets the VFO frequency and the operating mode for SSTV (DATA-U on Yaesu, USB-D
+on Icom, PKTUSB through rigctld), the same as turning the dial or pressing a mode
+button. No menu setting is ever changed, so other programs' setups (WSJT-X,
+fldigi) are untouched. It talks to the radio one of four ways:
 
 - "text": the semicolon protocol of current Yaesu (FT-710, FT-991, FTDX10/101),
   Kenwood, Elecraft and Flex radios: "FA;" -> "FA014230000;".
@@ -72,6 +74,7 @@ class CatConfig:
     host: str = "127.0.0.1"
     tcp_port: int = 0
     name: str = ""              # what answered, for display
+    tune: bool = True           # tune the radio at start and when a frequency is picked
 
     @property
     def on(self) -> bool:
@@ -100,6 +103,8 @@ class CatConfig:
 # ------------------------------------------------------------------ parsing
 
 _FA = re.compile(rb"FA(\d{8,11});")
+_MD = re.compile(rb"MD0([0-9A-F]);")
+YAESU_DATA_U = "C"             # MD0C; on FT-710/991/891, FTDX10/101/3000
 _ID = re.compile(rb"ID(\d{3,4});")
 
 
@@ -217,6 +222,39 @@ def text_read(ser) -> int | None:
     return parse_text_freq(_exchange(ser, b"FA;", lambda b: _FA.search(b) is not None))
 
 
+def text_width(ser) -> int | None:
+    """Digits in the radio's FA answer: 9 for Yaesu, 11 for Kenwood/Elecraft/Flex."""
+    m = _FA.findall(_exchange(ser, b"FA;", lambda b: _FA.search(b) is not None))
+    return len(m[-1]) if m else None
+
+
+def _send(ser, data: bytes) -> None:
+    try:
+        ser.reset_input_buffer()
+        ser.write(data)
+    except Exception as e:
+        raise CatError(f"Lost the radio connection: {e}") from e
+
+
+def text_tune(ser, hz: int, data_mode: bool) -> str:
+    width = text_width(ser)
+    if width is None:
+        raise CatError("No answer from the radio")
+    _send(ser, b"FA%0*d;" % (width, hz))
+    if width != 9 or not data_mode:
+        return ""                 # Kenwood/Elecraft data modes differ: frequency only
+    m = _MD.findall(_exchange(ser, b"MD0;", lambda b: _MD.search(b) is not None))
+    if m and m[-1].decode() == YAESU_DATA_U:
+        return "DATA-U"
+    _send(ser, b"MD0" + YAESU_DATA_U.encode() + b";")
+    return "DATA-U (was " + (_YAESU_MODES.get(m[-1].decode(), "?") if m else "?") + ")"
+
+
+_YAESU_MODES = {"1": "LSB", "2": "USB", "3": "CW-U", "4": "FM", "5": "AM", "6": "RTTY-L",
+                "7": "CW-L", "8": "DATA-L", "9": "RTTY-U", "A": "DATA-FM", "B": "FM-N",
+                "C": "DATA-U", "D": "AM-N", "E": "PSK", "F": "DATA-FM-N"}
+
+
 def text_identify(ser) -> str | None:
     return parse_text_id(_exchange(ser, b"ID;", lambda b: _ID.search(b) is not None))
 
@@ -224,6 +262,59 @@ def text_identify(ser) -> str | None:
 def civ_read(ser, addr: int) -> tuple[int, int] | None:
     return parse_civ_freq(_exchange(ser, civ_frame(addr, 0x03),
                                     lambda b: parse_civ_freq(b) is not None))
+
+
+def bcd_le_bytes(hz: int, n: int = 5) -> bytes:
+    digits = f"{hz:0{2 * n}d}"
+    return bytes(int(digits[i:i + 2], 16) for i in range(2 * n - 2, -2, -2))
+
+
+def civ_reply(buf: bytes, addr: int, prefix: bytes) -> bytes | None:
+    """Data of the radio's answer to us that starts with prefix (command and
+    sub-command), or None. Skips our echoed requests."""
+    for frame in re.findall(rb"\xFE\xFE(.+?)\xFD", buf, flags=re.S):
+        if len(frame) >= 2 + len(prefix) and frame[0] == CIV_CONTROLLER and frame[1] == addr \
+                and frame[2:2 + len(prefix)] == prefix:
+            return frame[2 + len(prefix):]
+    return None
+
+
+def _civ_ask(ser, addr: int, cmd: bytes, data: bytes = b"", answer: bytes | None = None):
+    """Send a command; return the answer's data (answer = expected prefix), or
+    for set commands True (FB, OK) / False (FA, not supported) / None."""
+    req = bytes([0xFE, 0xFE, addr, CIV_CONTROLLER]) + cmd + data + b"\xFD"
+    if answer is not None:
+        buf = _exchange(ser, req, lambda b: civ_reply(b, addr, answer) is not None)
+        return civ_reply(buf, addr, answer)
+    buf = _exchange(ser, req, lambda b: civ_reply(b, addr, b"\xFB") is not None
+                    or civ_reply(b, addr, b"\xFA") is not None)
+    if civ_reply(buf, addr, b"\xFB") is not None:
+        return True
+    return False if civ_reply(buf, addr, b"\xFA") is not None else None
+
+
+def civ_tune(ser, addr: int, hz: int, data_mode: bool) -> str:
+    if _civ_ask(ser, addr, b"\x05", bcd_le_bytes(hz)) is False:
+        raise CatError("The radio refused the frequency")
+    if not data_mode:
+        return ""
+    mode = _civ_ask(ser, addr, b"\x04", answer=b"\x04")
+    changed = False
+    if not mode or mode[0] != 0x01:                     # 01 = USB
+        _civ_ask(ser, addr, b"\x06", b"\x01")
+        changed = True
+    data = _civ_ask(ser, addr, b"\x1A\x06", answer=b"\x1A\x06")
+    if data is None:                                    # older radio: no data mode
+        return "USB" + (" (changed)" if changed else "")
+    if not data or data[0] == 0x00:
+        _civ_ask(ser, addr, b"\x1A\x06", b"\x01\x01")  # data mode on, filter 1
+        changed = True
+    return "USB-D" + (" (changed)" if changed else "")
+
+
+def yaesu5_tune(ser, hz: int) -> str:
+    _send(ser, bytes.fromhex(f"{hz // 10:08d}") + b"\x01")
+    return ""
 
 
 def civ_probe(ser) -> tuple[int, int] | None:
@@ -239,35 +330,82 @@ def yaesu5_read(ser) -> int | None:
 
 # --------------------------------------------------------------- networked
 
-def rigctld_read(host: str, port: int, timeout: float = 1.0) -> int:
+def _rigctld(host: str, port: int, cmd: str, lines: int = 1, timeout: float = 1.0) -> list[str]:
     try:
         with socket.create_connection((host, port), timeout=timeout) as s:
-            s.sendall(b"f\n")
+            s.sendall(cmd.encode() + b"\n")
             data = b""
-            while not data.endswith(b"\n"):
+            while data.count(b"\n") < lines and not data.startswith(b"RPRT -"):
                 chunk = s.recv(256)
                 if not chunk:
                     break
                 data += chunk
     except OSError as e:
         raise CatError(f"No rigctld at {host}:{port}") from e
-    line = data.decode(errors="replace").strip().splitlines()[0] if data.strip() else ""
+    return data.decode(errors="replace").strip().splitlines()
+
+
+def rigctld_read(host: str, port: int, timeout: float = 1.0) -> int:
+    got = _rigctld(host, port, "f", timeout=timeout)
+    line = got[0] if got else ""
     try:
         return int(float(line))
     except ValueError as e:
         raise CatError(f"rigctld said {line or 'nothing'}") from e
 
 
-def flrig_read(host: str, port: int, timeout: float = 1.0) -> int:
-    body = xmlrpc.client.dumps((), "rig.get_vfo").encode()
+def rigctld_tune(host: str, port: int, hz: int, data_mode: bool) -> str:
+    got = _rigctld(host, port, f"F {hz}")
+    if not got or got[0] != "RPRT 0":
+        raise CatError(f"rigctld said {got[0] if got else 'nothing'} to the frequency")
+    if not data_mode:
+        return ""
+    mode = _rigctld(host, port, "m", lines=2)
+    if mode and mode[0] == "PKTUSB":
+        return "PKTUSB"
+    got = _rigctld(host, port, "M PKTUSB 0")
+    if not got or got[0] != "RPRT 0":
+        return ""                               # rig without a data mode: frequency only
+    return f"PKTUSB (was {mode[0] if mode else '?'})"
+
+
+def _flrig(host: str, port: int, method: str, *args, timeout: float = 1.0):
+    body = xmlrpc.client.dumps(args, method).encode()
     req = urllib.request.Request(f"http://{host}:{port}/RPC2", data=body,
                                  headers={"Content-Type": "text/xml"})
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
-            (value,), _ = xmlrpc.client.loads(r.read())
-        return int(float(value))
-    except (OSError, xmlrpc.client.Fault, ValueError, xmlrpc.client.ResponseError) as e:
+            values, _ = xmlrpc.client.loads(r.read())
+        return values[0] if values else None
+    except (OSError, xmlrpc.client.Fault, xmlrpc.client.ResponseError) as e:
         raise CatError(f"No flrig at {host}:{port}") from e
+
+
+def flrig_read(host: str, port: int, timeout: float = 1.0) -> int:
+    value = _flrig(host, port, "rig.get_vfo", timeout=timeout)
+    try:
+        return int(float(value))
+    except (TypeError, ValueError) as e:
+        raise CatError(f"No flrig at {host}:{port}") from e
+
+
+# flrig uses each radio's own mode names; the first of these it offers is used
+FLRIG_DATA_MODES = ["DATA-U", "USB-D", "D-USB", "PKTUSB", "DIGU", "USB-DATA", "DATA-USB"]
+
+
+def flrig_tune(host: str, port: int, hz: int, data_mode: bool) -> str:
+    _flrig(host, port, "rig.set_vfo", float(hz))
+    if not data_mode:
+        return ""
+    current = _flrig(host, port, "rig.get_mode")
+    if current in FLRIG_DATA_MODES:
+        return current
+    modes = _flrig(host, port, "rig.get_modes") or []
+    pick = next((m for m in FLRIG_DATA_MODES if m in modes), None)
+    if pick is None:
+        return ""
+    _flrig(host, port, "rig.set_mode", pick)
+    return f"{pick} (was {current})"
 
 
 # --------------------------------------------------------------- connection
@@ -313,6 +451,25 @@ class Rig:
         if not f:
             raise CatError(f"No answer from the radio on {c.port}")
         return f
+
+    def tune(self, hz: int, data_mode: bool = True) -> str:
+        """Set the VFO to hz and, if data_mode, the radio's SSTV data mode (only
+        when it isn't there already). Returns the mode set, '' for frequency only."""
+        c = self.cfg
+        if c.kind == "rigctld":
+            return rigctld_tune(c.host, c.tcp_port or RIGCTLD_PORT, hz, data_mode)
+        if c.kind == "flrig":
+            return flrig_tune(c.host, c.tcp_port or FLRIG_PORT, hz, data_mode)
+        if c.kind != "serial":
+            raise CatError("CAT is off")
+        self.open()
+        if c.protocol == "text":
+            return text_tune(self._ser, hz, data_mode)
+        if c.protocol == "civ":
+            return civ_tune(self._ser, c.civ_addr, hz, data_mode)
+        if c.protocol == "yaesu5":
+            return yaesu5_tune(self._ser, hz)
+        raise CatError(f"Unknown CAT protocol {c.protocol!r}")
 
 
 # ------------------------------------------------------------------ finding

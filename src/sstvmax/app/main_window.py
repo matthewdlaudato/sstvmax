@@ -240,10 +240,11 @@ class CatDialog(QDialog):
         self.ports = ports
         self.finder = None
         outer = QVBoxLayout(self)
-        intro = QLabel("With CAT, the Freq box follows your radio's VFO. SSTVMax only reads the "
-                       "frequency: it never changes a setting on the radio, so other programs "
-                       "(WSJT-X, fldigi) keep working as before. Only one program can use the "
-                       "radio's port at a time; to run beside WSJT-X, use rigctld or flrig.")
+        intro = QLabel("With CAT, the Freq box follows your radio's VFO, and SSTVMax can tune the "
+                       "radio. It only sets the frequency and mode, like turning the dial: it never "
+                       "changes a menu setting, so other programs (WSJT-X, fldigi) keep working as "
+                       "before. Only one program can use the radio's port at a time; to run beside "
+                       "WSJT-X, use rigctld or flrig.")
         intro.setWordWrap(True)
         outer.addWidget(intro)
 
@@ -289,6 +290,15 @@ class CatDialog(QDialog):
         nf.addRow("Port", self.ed_tcp)
         outer.addWidget(self.net_box)
 
+        self.cb_tune = QCheckBox("Tune the radio when SSTVMax starts and when I pick a frequency")
+        self.cb_tune.setToolTip(
+            "Sets the radio to the frequency in SSTVMax and to its data mode for SSTV: "
+            "DATA-U on Yaesu, USB-D on Icom, PKTUSB through rigctld. Kenwood, Elecraft and "
+            "older Yaesu radios get the frequency only. At start it uses the frequency you "
+            "last picked, or last received or sent a picture on.")
+        self.cb_tune.setChecked(cfg.tune)
+        outer.addWidget(self.cb_tune)
+
         row = QHBoxLayout()
         self.b_find = QPushButton("Search for my radio")
         self.b_find.setToolTip("Try rigctld, flrig and every serial port at the usual speeds. "
@@ -333,6 +343,7 @@ class CatDialog(QDialog):
         if kind in ("rigctld", "flrig") and not self.ed_tcp.text().strip():
             self.ed_tcp.setText(str(RIGCTLD_PORT if kind == "rigctld" else FLRIG_PORT))
         self.b_test.setEnabled(kind != "off")
+        self.cb_tune.setVisible(kind != "off")
         self._proto_changed()
 
     def _proto_changed(self, *_):
@@ -352,7 +363,8 @@ class CatDialog(QDialog):
         return CatConfig(kind=kind, protocol=self.cb_proto.currentData(),
                          port=self.cb_port.currentData() or "", baud=self.cb_baud.currentData(),
                          civ_addr=civ, rts=self.cb_rts.isChecked(),
-                         host=self.ed_host.text().strip() or "127.0.0.1", tcp_port=tcp, name=name)
+                         host=self.ed_host.text().strip() or "127.0.0.1", tcp_port=tcp, name=name,
+                         tune=self.cb_tune.isChecked())
 
     def _say(self, ok: bool | None, text: str):
         self.lb_status.setStyleSheet("" if ok is None else ("color:#070;" if ok else "color:#b00;"))
@@ -500,7 +512,7 @@ class MainWindow(QMainWindow):
         if last and Path(last).exists():
             self.load_tx_image(last)
         self.start_rx()
-        self.start_cat()
+        self.start_cat(tune=True)
 
     # ------------------------------------------------------------ layout
     def _build_radio_box(self) -> QGroupBox:
@@ -761,12 +773,14 @@ class MainWindow(QMainWindow):
         self.cb_freq = QComboBox()
         self.cb_freq.setEditable(True)
         self._fill_freqs()
-        self.cb_freq.setCurrentText(self.settings.value("qso/freq", "14.230"))
+        self.cb_freq.setCurrentText(self._sstv_freq())
         self.cb_freq.setMinimumContentsLength(11)  # don't widen the window for "(listen only)"
         self.cb_freq.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         self.cb_freq.setToolTip("Dial frequency in MHz, USB (type any value). With CAT… set up "
                                 "it follows the radio by itself.")
         self.cb_freq.currentTextChanged.connect(self._freq_changed)
+        self.cb_freq.activated.connect(lambda _: self._freq_picked())          # from the list
+        self.cb_freq.lineEdit().returnPressed.connect(self._freq_picked)        # typed + Enter
         self.lb_band = QLabel()
         self.ed_pwr = QLineEdit(self.settings.value("qso/power", ""))
         self.ed_pwr.setFixedWidth(50)
@@ -863,6 +877,23 @@ class MainWindow(QMainWindow):
         self.settings.setValue("op/license", cls)
         self._fill_freqs()
         self._freq_changed(self.cb_freq.currentText())
+
+    def _sstv_freq(self) -> str:
+        """The frequency last used for SSTV in SSTVMax: picked from the list or typed,
+        or where a picture was received or sent (not wherever the VFO wandered)."""
+        return self.settings.value("qso/sstv_freq", "") or self.settings.value("qso/freq", "14.230")
+
+    def _remember_sstv_freq(self):
+        text = self.cb_freq.currentText().split("(")[0].strip()
+        if parse_mhz(text):
+            self.settings.setValue("qso/sstv_freq", text)
+
+    def _freq_picked(self):
+        self._remember_sstv_freq()
+        if self.cat is not None and self.cat_cfg.tune and self.tx is None:
+            mhz = parse_mhz(self.cb_freq.currentText())
+            if mhz:
+                self.cat.tune(round(mhz * 1e6))
 
     def _freq_changed(self, text: str):
         self.settings.setValue("qso/freq", text)
@@ -1298,7 +1329,7 @@ class MainWindow(QMainWindow):
                                     "USB? Choose the devices by hand, or press Refresh and try again.")
 
     # ------------------------------------------------------------ CAT
-    def start_cat(self):
+    def start_cat(self, tune: bool = False):
         self.stop_cat()
         self.lb_cat.setVisible(self.cat_cfg.on)
         if not self.cat_cfg.on:
@@ -1307,6 +1338,11 @@ class MainWindow(QMainWindow):
         self.cat = CatPoller(self.cat_cfg)
         self.cat.freq.connect(self._cat_freq)
         self.cat.status.connect(self._cat_status)
+        self.cat.tuned.connect(self._cat_tuned)
+        if tune and self.cat_cfg.tune:
+            mhz = parse_mhz(self._sstv_freq())
+            if mhz:
+                self.cat.tune(round(mhz * 1e6))           # sent as soon as the radio answers
         self.cat.start()
 
     def stop_cat(self):
@@ -1318,7 +1354,7 @@ class MainWindow(QMainWindow):
     def set_cat(self, cfg: CatConfig):
         self.cat_cfg = cfg
         self.settings.setValue("cat/config", cfg.to_json())
-        self.start_cat()
+        self.start_cat(tune=True)
 
     def cat_settings(self):
         if self._cat_finder is not None:
@@ -1335,15 +1371,26 @@ class MainWindow(QMainWindow):
         self.lb_cat.setText(f"<span style='color:{color}'>●</span> CAT")
         self.lb_cat.setToolTip(("Following the radio: " if ok else "") + msg)
 
+    def _cat_tuned(self, ok: bool, hz: int, msg: str):
+        where = self._mhz_text(hz)
+        if ok:
+            self.statusBar().showMessage(f"Radio tuned to {where} MHz" + (f", {msg}" if msg else ""),
+                                         8000)
+        else:
+            self.statusBar().showMessage(f"Couldn't tune the radio to {where} MHz: {msg}", 15000)
+
     def _cat_status(self, ok: bool, msg: str):
         self._cat_show(ok, msg)
         self.statusBar().showMessage(("CAT: " if ok else "CAT problem: ") + msg, 8000)
 
+    @staticmethod
+    def _mhz_text(hz: int) -> str:
+        """14230000 -> '14.230', 7171500 -> '7.1715' (at least 3 decimals)."""
+        text = f"{hz / 1e6:.6f}".rstrip("0")
+        return text if len(text.split(".")[1]) >= 3 else f"{hz / 1e6:.3f}"
+
     def _cat_freq(self, hz: int):
-        mhz = hz / 1e6
-        text = f"{mhz:.6f}".rstrip("0")
-        if len(text.split(".")[1]) < 3:
-            text = f"{mhz:.3f}"
+        text = self._mhz_text(hz)
         self._cat_text = text
         if self.cb_freq.lineEdit().hasFocus():    # don't type over the user
             return
@@ -1405,6 +1452,7 @@ class MainWindow(QMainWindow):
         self._show_rx(r.image)
         stamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%SZ")
         base = history_dir() / f"{stamp}_{r.mode.name.replace(' ', '')}"
+        self._remember_sstv_freq()
         try:
             r.image.save(base.with_suffix(".png"))
             wavfile.write(base.with_suffix(".wav"), ev.rate,
@@ -1575,6 +1623,7 @@ class MainWindow(QMainWindow):
             return
         if self.rx is not None:
             self.rx.paused = True
+        self._remember_sstv_freq()
         if self.cat is not None:
             self.cat.pause()                      # frees the port, in case PTT shares it
         self.tx = TxWorker(audio, self.cb_out.currentData(), self.ptt, gain=self._gain())

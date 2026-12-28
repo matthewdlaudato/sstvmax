@@ -239,6 +239,7 @@ class CatPoller(QThread):
 
     freq = Signal(int)                  # Hz, whenever it changes
     status = Signal(bool, str)          # connected?, message
+    tuned = Signal(bool, int, str)      # worked?, Hz asked for, mode set or error
 
     POLL_S = 1.0
     RETRY_S = 5.0
@@ -253,6 +254,11 @@ class CatPoller(QThread):
         self._paused = False
         self._io = threading.Lock()
         self.connected = False
+        self._tune: tuple[int, bool] | None = None    # waiting to be sent
+
+    def tune(self, hz: int, data_mode: bool = True):
+        """Tune the radio at the next chance (now, or when connected/resumed)."""
+        self._tune = (hz, data_mode)
 
     def stop(self):
         self._stop = True
@@ -276,10 +282,23 @@ class CatPoller(QThread):
                     if self._paused:
                         continue
                     try:
+                        report = None
+                        if self._tune is not None:
+                            want, data_mode = self._tune
+                            try:
+                                report = (True, want, self.rig.tune(want, data_mode))
+                                self._tune = None
+                            except CatError as e:
+                                if not self.connected:      # no radio yet: keep it waiting
+                                    raise
+                                self._tune = None           # radio there but refused
+                                report = (False, want, str(e))
                         hz = self.rig.read_hz()
                         if ok is not True:
                             ok = self.connected = True
                             self.status.emit(True, self.cfg.describe())
+                        if report:
+                            self.tuned.emit(*report)        # after "connected", so it shows
                         if hz != last:
                             last = hz
                             self.freq.emit(hz)

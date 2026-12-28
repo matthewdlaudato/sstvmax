@@ -76,15 +76,29 @@ The QRZ.com macros need the QRZ… login (below); without it they stay empty.
 For example, `{DX_CALL} DE {MY_CALL} UR {RST_SENT} {MY_PWR} W` becomes
 `G0CALL DE KC1VXV UR 595 50 W`.
 
-### CAT: following the radio's frequency
+### CAT: following and tuning the radio
 
 **CAT…** (Radio section) lets the Freq box follow your radio's VFO, so the band, the privilege
-check and the log always match the radio. **Find my radio** looks for it too. SSTVMax only reads the
-frequency and never changes a radio setting. It speaks the text protocol of current Yaesu (FT-710,
-FT-991, FTDX10/101), Kenwood, Elecraft and Flex radios, and Icom CI-V (finding the address itself);
-older Yaesu (FT-817/857/897) can be chosen by hand. Only one program can use a radio's port at a
-time, so close WSJT-X first, or share the radio through rigctld (Hamlib) or flrig, which SSTVMax
-can also connect to. A dot next to the band shows whether the radio is answering.
+check and the log always match the radio. **Find my radio** looks for it too. It speaks the text
+protocol of current Yaesu (FT-710, FT-991, FTDX10/101), Kenwood, Elecraft and Flex radios, and
+Icom CI-V (finding the address itself); older Yaesu (FT-817/857/897) can be chosen by hand. Only
+one program can use a radio's port at a time, so close WSJT-X first, or share the radio through
+rigctld (Hamlib) or flrig, which SSTVMax can also connect to. A dot next to the band shows whether
+the radio is answering.
+
+SSTVMax also tunes the radio, so it's ready for SSTV even if you left it on another band or in
+SSB:
+
+- **When SSTVMax starts**, it puts the radio on the frequency you last used for SSTV (the one you
+  last picked, or last received or sent a picture on, not wherever the VFO wandered later).
+- **When you pick a frequency** from the list (or type one and press Enter), the radio goes there.
+- Both also switch the radio to its data mode for SSTV if it isn't there already: **DATA-U** on
+  Yaesu, **USB-D** on Icom, **PKTUSB** through rigctld, the radio's data mode through flrig.
+  Kenwood, Elecraft and older Yaesu radios get the frequency only for now.
+
+Tuning only sets the frequency and mode, like turning the dial or pressing a mode button. No menu
+setting is ever changed, so WSJT-X and fldigi keep working as before. To turn tuning off, untick
+**Tune the radio…** in the CAT dialog; the Freq box then just follows the radio.
 
 ### Logging
 
