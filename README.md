@@ -95,7 +95,7 @@ QRZ/HAMRS).
 
 ### QRZ.com lookup and logbook
 
-**QRZ…** (Radio section) takes your QRZ.com login. Then typing a DX call looks it up and shows
+**QRZ…** (Contact section, next to DX call) takes your QRZ.com login. Then typing a DX call looks it up and shows
 their name, location and grid; use them on pictures with `{DX_NAME}`,
 `{DX_QTH}` and `{DX_GRID}`, and Log QSO saves them in the ADIF. Full details need a QRZ XML
 subscription.
