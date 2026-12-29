@@ -1,10 +1,30 @@
 # SSTVMax
 
-A modern, cross-platform SSTV (slow-scan television) app for amateur radio.
+A modern SSTV (slow-scan television) app for amateur radio, for Windows and Mac. Free and open
+source (GPL-3.0).
 
-Status: early development, private. See [docs/PLAN.md](docs/PLAN.md).
+**[Download the latest release](https://github.com/matthewdlaudato/sstvmax/releases/latest)**:
+`SSTVMax-Setup-<version>.exe` for Windows, `SSTVMax-<version>-mac-arm64.dmg` for Apple Silicon
+Macs.
 
-## Installing on Windows (testers)
+What it does:
+
+- **Receives and sends** Martin 1/2, Scottie 1/2 and Robot 36, picking the mode by itself from the
+  VIS header, and catching pictures that started before you tuned in from their sync pulses.
+- **Text on your pictures** from CQ / Reply / 73 presets, with macros for your call, theirs, the
+  report, your power and more, plus their picture inset in a corner of yours.
+- **CAT** for current Yaesu, Icom, Kenwood, Elecraft and Flex radios, or through rigctld or flrig:
+  the frequency follows your VFO, and SSTVMax can put the radio on your SSTV frequency in its data
+  mode. It never changes a menu setting, so WSJT-X and fldigi keep working as before.
+- **Logging** to an ADIF file, **QRZ.com lookups** of the other station, and optional upload to
+  your QRZ logbook.
+- **Find my radio** picks your radio's sound card, PTT port and CAT for you, and **Tune** helps set
+  the transmit level. A US license-class check warns before you transmit outside your privileges.
+
+SSTVMax is young (0.x), written by KC1VXV and tested on a Yaesu FT-710. Reports from other radios
+are welcome: please open an [issue](https://github.com/matthewdlaudato/sstvmax/issues).
+
+## Installing on Windows
 
 1. Open the repo's **Releases** page on GitHub and download `SSTVMax-Setup-<version>.exe`.
 2. Run it. It isn't code-signed yet, so SmartScreen will warn: click **More info → Run anyway**.
@@ -12,7 +32,7 @@ Status: early development, private. See [docs/PLAN.md](docs/PLAN.md).
 3. Leave SSTVMax's own entry in the Windows volume mixer at 100 and set the transmit level in the
    app instead; very low mixer settings make the audio coarse.
 
-## Installing on a Mac (testers)
+## Installing on a Mac
 
 Apple Silicon Macs (M1 and later), macOS 12 or newer.
 
