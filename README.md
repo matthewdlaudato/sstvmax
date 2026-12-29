@@ -59,7 +59,8 @@ saved until you press OK.
 
 On first start SSTVMax asks for your call, grid and US license class. Before transmitting it
 warns if your call isn't on the picture, or if the Freq box is outside your privileges
-(it assumes USB and checks the whole signal; choose license “Not US” to turn this off).
+(it checks the whole signal on the band's usual sideband; choose license “Not US” to turn this
+off).
 Frequencies you can't transmit on are labelled *listen only*.
 
 In Settings, Audio & PTT, press **Find my radio**, check the audio devices and PTT port it
@@ -118,8 +119,12 @@ SSB:
 - **When SSTVMax starts**, it puts the radio on the frequency you last used for SSTV (the one you
   last picked, or last received or sent a picture on, not wherever the VFO wandered later).
 - **When you pick a frequency** from the list (or type one and press Enter), the radio goes there.
-- Both also switch the radio to its data mode for SSTV if it isn't there already: **DATA-U** on
-  Yaesu, **USB-D** on Icom, **PKTUSB** through rigctld, the radio's data mode through flrig.
+- Both also switch the radio to its data mode for SSTV if it isn't there already, on the sideband
+  SSTV uses on that band: **LSB below 10 MHz** (160, 80 and 40 m: 3.845, 7.171…) and **USB
+  above** (and on 60 m), like voice. That's **DATA-L / DATA-U** on Yaesu, **LSB-D / USB-D** on
+  Icom, **PKTLSB / PKTUSB** through rigctld, and the radio's own data modes through flrig. The
+  band label next to Freq shows the sideband (for example "40m LSB"). The sideband matters:
+  a picture sent on one and received on the other won't decode.
   Kenwood, Elecraft and older Yaesu radios get the frequency only for now.
 
 Tuning only sets the frequency and mode, like turning the dial or pressing a mode button. No menu

@@ -4,9 +4,11 @@ From FCC Part 97 (97.301 privileges, 97.305 image sub-bands). This is a
 helper that WARNS, not a legal authority: the frequency it checks is whatever
 the user typed, and the rules can change. "Not US" turns the check off.
 
-SSTV occupies roughly 1100-2300 Hz of audio. Assuming USB (the dial frequency
-is the suppressed carrier), the signal spans dial+1.1 kHz to dial+2.3 kHz, and
-all of that must fall inside a segment.
+SSTV occupies roughly 1100-2300 Hz of audio. By convention it is sent on LSB
+below 10 MHz (160, 80, 40 m) and USB above, like voice; 60 m is USB by rule.
+The dial frequency is the suppressed carrier, so on USB the signal spans
+dial+1.1 to dial+2.3 kHz, on LSB dial-2.3 to dial-1.1 kHz, and all of it
+must fall inside a segment.
 """
 
 from __future__ import annotations
@@ -35,6 +37,20 @@ _SEGMENTS = [
 ]
 
 
+def sideband(dial_mhz: float | None) -> str:
+    """'LSB' below 10 MHz (except 60 m), else 'USB': where SSTV operators are."""
+    if dial_mhz is not None and dial_mhz < 10 and not 5.25 <= dial_mhz <= 5.45:
+        return "LSB"
+    return "USB"
+
+
+def signal_span(dial_mhz: float) -> tuple[float, float]:
+    """(low, high) MHz the SSTV signal occupies for this dial frequency."""
+    if sideband(dial_mhz) == "LSB":
+        return dial_mhz - SIGNAL_HI_KHZ / 1000, dial_mhz - SIGNAL_LO_KHZ / 1000
+    return dial_mhz + SIGNAL_LO_KHZ / 1000, dial_mhz + SIGNAL_HI_KHZ / 1000
+
+
 def _allowed_at(f_mhz: float, cls: str) -> bool:
     return any(lo <= f_mhz <= hi and _RANK[cls] >= _RANK[need] for lo, hi, need in _SEGMENTS)
 
@@ -49,13 +65,12 @@ def _anyone_at(f_mhz: float) -> str | None:
 
 
 def can_transmit(dial_mhz: float | None, cls: str) -> tuple[bool, str]:
-    """(ok, reason). Checks the whole SSTV signal, assuming USB."""
+    """(ok, reason). Checks the whole SSTV signal, on the band's usual sideband."""
     if cls not in CLASSES or cls == "Not US":
         return True, ""
     if dial_mhz is None:
         return False, "The frequency box is empty or unreadable, so SSTVMax can't check your privileges."
-    lo = dial_mhz + SIGNAL_LO_KHZ / 1000
-    hi = dial_mhz + SIGNAL_HI_KHZ / 1000
+    lo, hi = signal_span(dial_mhz)
     if _allowed_at(lo, cls) and _allowed_at(hi, cls) and _same_segment_run(lo, hi, cls):
         return True, ""
     need = _anyone_at(lo) or _anyone_at(hi)
@@ -63,7 +78,7 @@ def can_transmit(dial_mhz: float | None, cls: str) -> tuple[bool, str]:
     if need is None:
         return False, f"{where} isn't in a US phone/image segment for any license class."
     if _allowed_at(lo, cls) != _allowed_at(hi, cls):
-        return False, (f"At {where} (USB) the signal spans {lo:.4f}–{hi:.4f} MHz and crosses the "
+        return False, (f"At {where} ({sideband(dial_mhz)}) the signal spans {lo:.4f}–{hi:.4f} MHz and crosses the "
                        f"edge of your {cls} privileges. Move the dial a few kHz further in.")
     return False, f"{where} needs at least a{'n' if need[0] in 'AE' else ''} {need} license for images."
 

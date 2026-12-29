@@ -22,7 +22,7 @@ from .. import COPYRIGHT, SOURCE_URL, __version__
 from ..dsp import MODES, encode
 from ..dsp.encoder import vis_tones
 from ..imaging import fit_to_frame
-from ..license import CLASSES, can_transmit, listen_only
+from ..license import CLASSES, can_transmit, listen_only, sideband
 from ..logbook import Qso, adif_record, append_qso, band_for, parse_mhz
 from ..overlay import INSET_CORNERS, MACROS, PRESETS, expand, render
 from ..radio import AUDIO_RATE, Ptt, list_audio_devices, list_serial_ports
@@ -395,7 +395,8 @@ class MainWindow(QMainWindow):
         self.cb_freq.setCurrentText(self._sstv_freq())
         self.cb_freq.setMinimumContentsLength(11)  # don't widen the window for "(listen only)"
         self.cb_freq.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
-        self.cb_freq.setToolTip("Dial frequency in MHz, USB (type any value). With CAT set up "
+        self.cb_freq.setToolTip("Dial frequency in MHz (type any value). SSTV is on LSB below 10 MHz "
+                                "(160, 80, 40 m) and USB above. With CAT set up "
                                 "(Settings) it follows the radio by itself.")
         self.cb_freq.currentTextChanged.connect(self._freq_changed)
         self.cb_freq.activated.connect(lambda _: self._freq_picked())          # from the list
@@ -521,13 +522,16 @@ class MainWindow(QMainWindow):
         self.settings.setValue("qso/freq", text)
         mhz = parse_mhz(text)
         band = band_for(mhz)
+        if band:
+            band = f"{band} {sideband(mhz)}"                     # SSTV's usual sideband there
         if listen_only(mhz, self.license_class):
             self.lb_band.setText(f"{band}  listen only".strip())
             self.lb_band.setToolTip(f"Outside {self.license_class} privileges for SSTV")
             self.lb_band.setStyleSheet("color:#c33; font-weight:bold;")
         else:
             self.lb_band.setText(band)
-            self.lb_band.setToolTip("")
+            self.lb_band.setToolTip("SSTV is sent on LSB below 10 MHz and on USB above, like "
+                                    "voice" if band else "")
             self.lb_band.setStyleSheet("")
         self._update_overlay()
 

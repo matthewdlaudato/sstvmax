@@ -314,7 +314,8 @@ class CatTab(QWidget):
         self.cb_tune = QCheckBox("Tune the radio when SSTVMax starts and when I pick a frequency")
         self.cb_tune.setToolTip(
             "Sets the radio to the frequency in SSTVMax and to its data mode for SSTV: "
-            "DATA-U on Yaesu, USB-D on Icom, PKTUSB through rigctld. Kenwood, Elecraft and "
+            "DATA-U on Yaesu, USB-D on Icom, PKTUSB through rigctld (DATA-L, LSB-D and PKTLSB "
+            "below 10 MHz, where SSTV is on LSB). Kenwood, Elecraft and "
             "older Yaesu radios get the frequency only. At start it uses the frequency you "
             "last picked, or last received or sent a picture on.")
         self.cb_tune.setChecked(cfg.tune)

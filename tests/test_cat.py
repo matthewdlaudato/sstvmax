@@ -349,6 +349,27 @@ def test_tune_waits_when_the_radio_does_not_answer():
         Rig(CatConfig("serial", "text", "COM7", 38400), opener=op).tune(14_230_000)
 
 
+def test_yaesu_below_10_mhz_gets_data_l():
+    radio = FakeRadio("text", 38400, mode="2")                    # was on USB
+    msg = _rig(radio, "text").tune(7_171_000)
+    assert radio.sets == [("freq", 7_171_000), ("mode", "8")]
+    assert msg == "DATA-L (was 14.230 MHz USB)"
+    assert _rig(radio, "text").tune(3_845_000) == "DATA-L (was 7.171 MHz)"   # already DATA-L
+
+
+def test_yaesu_60m_stays_usb():
+    radio = FakeRadio("text", 38400, mode="1")
+    _rig(radio, "text").tune(5_357_000)
+    assert radio.sets[-1] == ("mode", "C")
+
+
+def test_icom_below_10_mhz_gets_lsb_d():
+    radio = FakeRadio("civ", 19200, addr=0x94, civ_mode=0x01, civ_data=1)   # was USB-D
+    msg = _rig(radio, "civ", civ_addr=0x94).tune(7_171_000)
+    assert radio.sets == [("freq", 7_171_000), ("mode", 0x00)]
+    assert msg == "LSB-D (was 14.230 MHz USB)"
+
+
 def test_tune_off_mode_switch():
     radio = FakeRadio("text", 38400, mode="1")
     _rig(radio, "text").tune(14_230_000, data_mode=False)
@@ -393,6 +414,8 @@ def test_rigctld_tune():
         assert rig.read_hz() == 14_230_000
         assert rig.tune(14_233_000) == "PKTUSB (was 14.230 MHz)" and state["mode_sets"] == 1
         assert rig.tune(14_233_000) == "PKTUSB"                  # nothing to change
+        assert rig.tune(7_171_000) == "PKTLSB (was 14.233 MHz PKTUSB)"
+        assert state["mode"] == "PKTLSB"
     finally:
         srv.close()
 
@@ -410,6 +433,8 @@ def test_flrig_tune_uses_the_radios_own_data_mode_name():
         rig = Rig(CatConfig("flrig", host="127.0.0.1", tcp_port=srv.server_address[1]))
         assert rig.tune(14_230_000) == "USB-D (was 7.200 MHz LSB)"
         assert state == {"hz": 14_230_000.0, "mode": "USB-D"} and rig.read_hz() == 14_230_000
+        assert rig.tune(7_171_000) == "LSB-D (was 14.230 MHz USB-D)"
+        assert state["mode"] == "LSB-D"
     finally:
         srv.shutdown()
 
