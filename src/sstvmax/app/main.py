@@ -39,13 +39,16 @@ def self_test() -> int:
     w = MainWindow()
     w.show()
     app.processEvents()
-    from .main_window import CatDialog, QrzDialog
-    QrzDialog(w).close()
+    from .settings import SettingsDialog
     from ..cat import CatConfig, parse_civ_freq, parse_text_freq
+    d = SettingsDialog(w, CatConfig())
+    for i in range(d.tabs.count()):
+        d.tabs.setCurrentIndex(i)
+        app.processEvents()
+    d.close()
     assert parse_text_freq(b"FA014230000;") == 14230000, "CAT text parse failed"
     assert parse_civ_freq(bytes.fromhex("FEFEE094030000231400FD")) == (0x94, 14230000), "CI-V parse failed"
     import serial  # noqa: F401  (pyserial is bundled)
-    CatDialog(w, CatConfig(), []).close()
     w.close()
     return 0
 

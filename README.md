@@ -32,19 +32,25 @@ Apple Silicon Macs (M1 and later), macOS 12 or newer.
 
 ### First start and radio setup
 
+Everything you set up once is in **Settings** (the File menu; on a Mac, the SSTVMax menu, or
+⌘,), in tabs: **Station** (call, grid, license class), **Audio & PTT**, **CAT**, **QRZ.com** and
+**Pictures**. The main window keeps only what you use while operating. Nothing in Settings is
+saved until you press OK.
+
 On first start SSTVMax asks for your call, grid and US license class. Before transmitting it
 warns if your call isn't on the picture, or if the Freq box is outside your privileges
 (it assumes USB and checks the whole signal; choose license “Not US” to turn this off).
 Frequencies you can't transmit on are labelled *listen only*.
 
-Press **Find my radio**, check the audio devices and PTT port it picked, then press **Tune**.
+In Settings, Audio & PTT, press **Find my radio**, check the audio devices and PTT port it
+picked (it looks for CAT too), press OK, then press **Tune**.
 The radio should key and step through the tones a picture uses. Level works while
 transmitting: with the radio's meter on **Po**, raise it until power stops rising and ALC
 just starts to move, then back off a little.
 
 ### Text on your pictures
 
-Fill in **My call** and **My grid** once. Text is drawn on the picture you send from the
+Fill in **My call** and **My grid** once (Settings, Station). Text is drawn on the picture you send from the
 **Text** preset (CQ / Reply / 73). Each preset has a top, middle and bottom line (the middle one
 starts empty), all editable, with placeholders like `{DX_CALL}`, `{MY_CALL}` and `{RST_SENT}`.
 Putting `{MY_CALL}` in more than one line means a picture that fades partway still shows it. Typing a **DX call** switches CQ to Reply.
@@ -57,8 +63,8 @@ around it is tidied up. Names must be in capitals.
 
 | Macro | What it becomes | Example | Comes from |
 |---|---|---|---|
-| `{MY_CALL}` | Your call sign | `KC1VXV` | **My call** (Radio) |
-| `{MY_GRID}` | Your grid square | `FN42` | **My grid** (Radio) |
+| `{MY_CALL}` | Your call sign | `KC1VXV` | **My call** (Settings, Station) |
+| `{MY_GRID}` | Your grid square | `FN42` | **My grid** (Settings, Station) |
 | `{MY_PWR}` | Your transmit power, in watts (the number only; type the W yourself) | `50` | **Power W** (Contact) |
 | `{DX_CALL}` | The other station's call sign | `G0CALL` | **DX call** (Contact) |
 | `{DX_NAME}` | Their first name | `Liz` | QRZ.com lookup |
@@ -72,19 +78,19 @@ around it is tidied up. Names must be in capitals.
 | `{UTC}` | Time now, UTC | `19:42Z` | Computer clock |
 | `{DATE}` | Date now, UTC | `2026-12-27` | Computer clock |
 
-The QRZ.com macros need the QRZ… login (below); without it they stay empty.
+The QRZ.com macros need your QRZ.com login (below); without it they stay empty.
 For example, `{DX_CALL} DE {MY_CALL} UR {RST_SENT} {MY_PWR} W` becomes
 `G0CALL DE KC1VXV UR 595 50 W`.
 
 ### CAT: following and tuning the radio
 
-**CAT…** (Radio section) lets the Freq box follow your radio's VFO, so the band, the privilege
+**CAT** (Settings, CAT tab) lets the Freq box follow your radio's VFO, so the band, the privilege
 check and the log always match the radio. **Find my radio** looks for it too. It speaks the text
 protocol of current Yaesu (FT-710, FT-991, FTDX10/101), Kenwood, Elecraft and Flex radios, and
 Icom CI-V (finding the address itself); older Yaesu (FT-817/857/897) can be chosen by hand. Only
 one program can use a radio's port at a time, so close WSJT-X first, or share the radio through
 rigctld (Hamlib) or flrig, which SSTVMax can also connect to. A dot next to the band shows whether
-the radio is answering.
+the radio is answering; click it to open the CAT settings.
 
 SSTVMax also tunes the radio, so it's ready for SSTV even if you left it on another band or in
 SSB:
@@ -98,7 +104,7 @@ SSB:
 
 Tuning only sets the frequency and mode, like turning the dial or pressing a mode button. No menu
 setting is ever changed, so WSJT-X and fldigi keep working as before. To turn tuning off, untick
-**Tune the radio…** in the CAT dialog; the Freq box then just follows the radio.
+**Tune the radio…** in Settings, CAT; the Freq box then just follows the radio.
 
 ### Logging
 
@@ -109,17 +115,17 @@ QRZ/HAMRS).
 
 ### QRZ.com lookup and logbook
 
-**QRZ…** (Contact section, next to DX call) takes your QRZ.com login. Then typing a DX call looks it up and shows
+**Settings, QRZ.com** takes your QRZ.com login. Then typing a DX call looks it up and shows
 their name, location and grid; use them on pictures with `{DX_NAME}`,
 `{DX_QTH}` and `{DX_GRID}`, and Log QSO saves them in the ADIF. Full details need a QRZ XML
 subscription.
 
-The same dialog can also send each logged QSO to your QRZ.com logbook: tick the box and paste
+The same tab can also send each logged QSO to your QRZ.com logbook: tick the box and paste
 the logbook's API key (QRZ.com → Logbook → Settings; needs a QRZ subscription). A duplicate is
 reported as already there; a failure is shown, and the contact stays in the ADIF file either way.
 
 The password and API key are stored encrypted for your Windows account (DPAPI), or in your
-login Keychain on a Mac, and sent only to QRZ.com over HTTPS. **Remove saved login** deletes them
+login Keychain on a Mac, and sent only to QRZ.com over HTTPS. **Remove saved login** (then OK) deletes them
 from the computer.
 
 ### Received pictures
@@ -130,12 +136,13 @@ start), and the text line on that edge fits beside it. Clear or Log QSO removes 
 
 To delete received pictures, right-click one in the history column and choose **Delete**
 (Ctrl-click, ⌘-click on a Mac, or Shift-click to pick several first, or press the Delete key).
-The picture and its audio go to the Recycle Bin (the Trash on a Mac), so a mistake can be undone
+The picture (and its audio, if saved) go to the Recycle Bin (the Trash on a Mac), so a mistake can be undone
 there.
 
-Received pictures (and the raw audio of each, for testing) are saved in
-`SSTVMax` in your Pictures folder by default, wherever the app is installed. The Receive panel shows the
-folder; **Change…** picks another one.
+Received pictures are saved in `SSTVMax` in your Pictures folder by default, wherever the app is
+installed. **Open folder** (Receive) opens it, and its tooltip shows where it is; Settings,
+Pictures picks another folder. The same tab can also save the audio of each received picture
+(off by default; about 3 MB per two-minute picture), which is only needed for troubleshooting.
 
 ### Modes and missed pictures
 

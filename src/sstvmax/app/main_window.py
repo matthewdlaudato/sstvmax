@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import re
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -12,7 +11,7 @@ import time
 
 from PySide6.QtCore import QFile, QSettings, QSize, QStandardPaths, Qt, QTimer, QUrl
 from PySide6.QtGui import QAction, QDesktopServices, QIcon, QKeySequence
-from PySide6.QtWidgets import (QComboBox, QDialog, QDialogButtonBox, QFileDialog, QCheckBox,
+from PySide6.QtWidgets import (QComboBox, QDialog, QDialogButtonBox, QFileDialog,
                                QFormLayout, QGridLayout, QGroupBox,
                                QHBoxLayout, QLabel, QLineEdit, QListWidget,
                                QListWidgetItem, QMainWindow, QMenu, QMessageBox, QProgressBar,
@@ -26,14 +25,15 @@ from ..imaging import fit_to_frame
 from ..license import CLASSES, can_transmit, listen_only
 from ..logbook import Qso, adif_record, append_qso, band_for, parse_mhz
 from ..overlay import INSET_CORNERS, MACROS, PRESETS, expand, render
-from ..radio import (AUDIO_RATE, PTT_METHODS, Ptt, guess_ptt_port, guess_radio_audio,
-                     list_audio_devices, list_serial_ports)
+from ..radio import AUDIO_RATE, Ptt, list_audio_devices, list_serial_ports
 from .widgets import (DropImageView, ElidedLabel, ImageView, LevelMeter, Waterfall,
                       pil_to_qpixmap)
-from .workers import CatFinder, CatPoller, QrzUploadWorker, QrzWorker, RxWorker, TxWorker
-from ..credentials import forget, protect, unprotect
-from ..qrz import QrzClient, QrzError, QrzLogbook
-from ..cat import FLRIG_PORT, RIGCTLD_PORT, CatConfig, CatError, Rig, mhz_text
+from .workers import CatPoller, QrzUploadWorker, QrzWorker, RxWorker, TxWorker
+from ..credentials import unprotect
+from ..qrz import QrzClient, QrzLogbook
+from ..cat import CatConfig, mhz_text
+from .settings import (SettingsDialog, history_dir, looks_like_call, pick_device, pick_port,
+                       select_data, select_text)
 from ..dsp.live import RX_RATE
 
 IMAGE_FILTER = "Images (*.png *.jpg *.jpeg *.webp *.bmp *.gif *.tif *.tiff)"
@@ -56,13 +56,6 @@ SSTV_FREQS = ["14.230", "14.233", "14.227", "7.171", "7.173", "3.845", "3.730",
               "21.340", "28.680", "145.500"]
 
 
-CALL_RE = re.compile(r"^([A-Z0-9]{1,4}/)?[A-Z0-9]{1,3}[0-9][A-Z0-9]{0,3}[A-Z](/[A-Z0-9]{1,4})?$")
-
-
-def looks_like_call(call: str) -> bool:
-    return bool(CALL_RE.match(call.strip().upper()))
-
-
 class StationDialog(QDialog):
     """Asked once, on first run: call, grid and license class."""
 
@@ -74,7 +67,7 @@ class StationDialog(QDialog):
         f = QFormLayout()
         intro = QLabel("Your call is put on the pictures you send (that's your station ID), and "
                        "your license class lets SSTVMax warn you before transmitting outside "
-                       "your privileges. You can change these later in the Radio section.")
+                       "your privileges. You can change these later in Settings.")
         intro.setWordWrap(True)
         outer.addWidget(intro)
         outer.addSpacing(6)
@@ -106,316 +99,6 @@ class StationDialog(QDialog):
         self.accept()
 
 
-class QrzDialog(QDialog):
-    """QRZ.com login (for lookups) and logbook API key (for uploads), each with a Test button."""
-
-    def __init__(self, parent, user="", password="", key="", upload=False):
-        super().__init__(parent)
-        self.setWindowTitle("QRZ.com")
-        self.setMinimumWidth(480)
-        self.removed = False
-        outer = QVBoxLayout(self)
-
-        look = QGroupBox("Look up the other station")
-        lv = QVBoxLayout(look)
-        intro = QLabel("SSTVMax looks up the call you type in DX call and shows their name and "
-                       "location. Use them on pictures with {DX_NAME}, {DX_QTH} and {DX_GRID}; "
-                       "Log QSO saves them too. Full details need a QRZ XML subscription.")
-        intro.setWordWrap(True)
-        lv.addWidget(intro)
-        f = QFormLayout()
-        self.ed_user, self.ed_pass = QLineEdit(user), QLineEdit(password)
-        self.ed_user.setPlaceholderText("usually your call sign")
-        self.ed_pass.setEchoMode(QLineEdit.EchoMode.Password)
-        f.addRow("Username", self.ed_user)
-        f.addRow("Password", self.ed_pass)
-        lv.addLayout(f)
-        self.lb_result = QLabel()
-        lv.addLayout(self._test_row(self._test, self.lb_result))
-        outer.addWidget(look)
-
-        book = QGroupBox("Send contacts to my QRZ logbook")
-        bv = QVBoxLayout(book)
-        about = QLabel("Log QSO also adds the contact to your QRZ.com logbook. This uses the "
-                       "logbook's API key, not your password: on QRZ.com open your Logbook, "
-                       "then Settings, and copy the API key. Needs a QRZ subscription.")
-        about.setWordWrap(True)
-        bv.addWidget(about)
-        self.cb_upload = QCheckBox("Send each logged QSO to my QRZ logbook")
-        self.cb_upload.setChecked(upload)
-        bv.addWidget(self.cb_upload)
-        f2 = QFormLayout()
-        self.ed_key = QLineEdit(key)
-        self.ed_key.setEchoMode(QLineEdit.EchoMode.Password)
-        self.ed_key.setPlaceholderText("e.g. ABCD-1234-EF56-7890")
-        self.ed_key.textEdited.connect(lambda t: t.strip() and self.cb_upload.setChecked(True))
-        f2.addRow("API key", self.ed_key)
-        bv.addLayout(f2)
-        self.lb_key_result = QLabel()
-        bv.addLayout(self._test_row(self._test_key, self.lb_key_result))
-        outer.addWidget(book)
-
-        privacy = QLabel("Your password and API key are stored encrypted, readable only by your "
-                         "Windows account on this PC. They are sent only to QRZ.com, over a "
-                         "secure (HTTPS) connection, and never anywhere else.")
-        privacy.setWordWrap(True)
-        privacy.setStyleSheet("color:#555;")
-        outer.addWidget(privacy)
-
-        row = QHBoxLayout()
-        self.b_remove = QPushButton("Remove saved login")
-        self.b_remove.setToolTip("Delete your QRZ username, password and API key from this PC")
-        self.b_remove.setEnabled(bool(user or password or key))
-        self.b_remove.clicked.connect(self._remove)
-        row.addWidget(self.b_remove)
-        row.addStretch(1)
-        bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
-        bb.accepted.connect(self.accept)
-        bb.rejected.connect(self.reject)
-        row.addWidget(bb)
-        outer.addLayout(row)
-
-    @staticmethod
-    def _test_row(slot, label: QLabel) -> QHBoxLayout:
-        row = QHBoxLayout()
-        b = QPushButton("Test")
-        b.clicked.connect(slot)
-        label.setWordWrap(True)
-        row.addWidget(b)
-        row.addWidget(label, 1)
-        return row
-
-    @staticmethod
-    def _show(label: QLabel, ok: bool, text: str):
-        label.setStyleSheet("color:#070;" if ok else "color:#b00;")
-        label.setText(text)
-
-    def _test(self):
-        self.lb_result.setText("Checking…")
-        self.lb_result.repaint()
-        try:
-            sub = QrzClient(self.ed_user.text(), self.ed_pass.text()).login()
-        except QrzError as e:
-            self._show(self.lb_result, False, str(e))
-            return
-        if not sub or "non-subscriber" in sub.lower():
-            self._show(self.lb_result, True, "Logged in (no XML subscription: name and country only)")
-        else:
-            self._show(self.lb_result, True, f"Logged in. XML subscription until {sub}")
-
-    def _test_key(self):
-        self.lb_key_result.setText("Checking…")
-        self.lb_key_result.repaint()
-        try:
-            self._show(self.lb_key_result, True, QrzLogbook(self.ed_key.text()).status())
-        except QrzError as e:
-            self._show(self.lb_key_result, False, str(e))
-
-    def _remove(self):
-        r = QMessageBox.question(self, "Remove saved login",
-                                 "Delete your QRZ username, password and logbook API key from "
-                                 "this PC? Lookups and logbook uploads stop until you enter them "
-                                 "again. Nothing changes on QRZ.com.")
-        if r == QMessageBox.StandardButton.Yes:
-            self.removed = True
-            self.accept()
-
-
-class CatDialog(QDialog):
-    """How SSTVMax reads the radio's frequency: a serial port, rigctld or flrig."""
-
-    KINDS = [("off", "Off (type the frequency)"), ("serial", "Radio's USB / serial port"),
-             ("rigctld", "rigctld (Hamlib), shared with other programs"),
-             ("flrig", "flrig, shared with other programs")]
-    PROTOCOLS = [("text", "Yaesu (FT-710, 991, DX10/101) · Kenwood · Elecraft · Flex"),
-                 ("civ", "Icom CI-V"),
-                 ("yaesu5", "Older Yaesu (FT-817, 857, 897)")]
-    BAUDS = [4800, 9600, 19200, 38400, 57600, 115200]
-
-    def __init__(self, parent, cfg: CatConfig, ports):
-        super().__init__(parent)
-        self.setWindowTitle("Radio control (CAT)")
-        self.setMinimumWidth(500)
-        self.cfg = cfg
-        self.ports = ports
-        self.finder = None
-        outer = QVBoxLayout(self)
-        intro = QLabel("With CAT, the Freq box follows your radio's VFO, and SSTVMax can tune the "
-                       "radio. It only sets the frequency and mode, like turning the dial: it never "
-                       "changes a menu setting, so other programs (WSJT-X, fldigi) keep working as "
-                       "before. Only one program can use the radio's port at a time; to run beside "
-                       "WSJT-X, use rigctld or flrig.")
-        intro.setWordWrap(True)
-        outer.addWidget(intro)
-
-        f = QFormLayout()
-        self.cb_kind = QComboBox()
-        for key, label in self.KINDS:
-            self.cb_kind.addItem(label, key)
-        f.addRow("Connect by", self.cb_kind)
-        outer.addLayout(f)
-
-        self.serial_box = QWidget()
-        sf = QFormLayout(self.serial_box)
-        sf.setContentsMargins(0, 0, 0, 0)
-        self.cb_port = QComboBox()
-        for p in ports:
-            self.cb_port.addItem(str(p), p.device)
-        self.cb_proto = QComboBox()
-        for key, label in self.PROTOCOLS:
-            self.cb_proto.addItem(label, key)
-        self.cb_baud = QComboBox()
-        for b in self.BAUDS:
-            self.cb_baud.addItem(str(b), b)
-        self.ed_civ = QLineEdit()
-        self.ed_civ.setPlaceholderText("hex, e.g. 94 for an IC-7300")
-        self.ed_civ.setMaximumWidth(180)
-        self.cb_rts = QCheckBox("Hold RTS on (some Yaesu radios need it)")
-        self.cb_rts.setToolTip("Only for a port used just for CAT, like Yaesu's Enhanced COM "
-                               "Port. Never on a port whose RTS keys PTT: it would transmit.")
-        sf.addRow("Port", self.cb_port)
-        sf.addRow("Radio type", self.cb_proto)
-        sf.addRow("Speed (baud)", self.cb_baud)
-        sf.addRow("CI-V address", self.ed_civ)
-        sf.addRow("", self.cb_rts)
-        outer.addWidget(self.serial_box)
-
-        self.net_box = QWidget()
-        nf = QFormLayout(self.net_box)
-        nf.setContentsMargins(0, 0, 0, 0)
-        self.ed_host = QLineEdit()
-        self.ed_tcp = QLineEdit()
-        self.ed_tcp.setMaximumWidth(100)
-        nf.addRow("Host", self.ed_host)
-        nf.addRow("Port", self.ed_tcp)
-        outer.addWidget(self.net_box)
-
-        self.cb_tune = QCheckBox("Tune the radio when SSTVMax starts and when I pick a frequency")
-        self.cb_tune.setToolTip(
-            "Sets the radio to the frequency in SSTVMax and to its data mode for SSTV: "
-            "DATA-U on Yaesu, USB-D on Icom, PKTUSB through rigctld. Kenwood, Elecraft and "
-            "older Yaesu radios get the frequency only. At start it uses the frequency you "
-            "last picked, or last received or sent a picture on.")
-        self.cb_tune.setChecked(cfg.tune)
-        outer.addWidget(self.cb_tune)
-
-        row = QHBoxLayout()
-        self.b_find = QPushButton("Search for my radio")
-        self.b_find.setToolTip("Try rigctld, flrig and every serial port at the usual speeds. "
-                               "Don't use with an FT-817/857/897: choose it by hand.")
-        self.b_find.clicked.connect(self._find)
-        self.b_test = QPushButton("Test")
-        self.b_test.clicked.connect(self._test)
-        row.addWidget(self.b_find)
-        row.addWidget(self.b_test)
-        row.addStretch(1)
-        outer.addLayout(row)
-        self.lb_status = QLabel()
-        self.lb_status.setWordWrap(True)
-        outer.addWidget(self.lb_status)
-
-        bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
-        bb.accepted.connect(self.accept)
-        bb.rejected.connect(self.reject)
-        outer.addWidget(bb)
-
-        self._show_config(cfg)
-        self.cb_kind.currentIndexChanged.connect(self._kind_changed)
-        self.cb_proto.currentIndexChanged.connect(self._proto_changed)
-        self._kind_changed()
-
-    def _show_config(self, c: CatConfig):
-        MainWindow._select_data(self.cb_kind, c.kind)
-        if c.port and not MainWindow._select_data(self.cb_port, c.port):
-            self.cb_port.addItem(c.port, c.port)
-            MainWindow._select_data(self.cb_port, c.port)
-        MainWindow._select_data(self.cb_proto, c.protocol or "text")
-        MainWindow._select_data(self.cb_baud, c.baud or 38400)
-        self.ed_civ.setText(f"{c.civ_addr:02X}" if c.civ_addr else "")
-        self.cb_rts.setChecked(c.rts)
-        self.ed_host.setText(c.host or "127.0.0.1")
-        self.ed_tcp.setText(str(c.tcp_port) if c.tcp_port else "")
-
-    def _kind_changed(self, *_):
-        kind = self.cb_kind.currentData()
-        self.serial_box.setVisible(kind == "serial")
-        self.net_box.setVisible(kind in ("rigctld", "flrig"))
-        if kind in ("rigctld", "flrig") and not self.ed_tcp.text().strip():
-            self.ed_tcp.setText(str(RIGCTLD_PORT if kind == "rigctld" else FLRIG_PORT))
-        self.b_test.setEnabled(kind != "off")
-        self.cb_tune.setVisible(kind != "off")
-        self._proto_changed()
-
-    def _proto_changed(self, *_):
-        self.ed_civ.setEnabled(self.cb_proto.currentData() == "civ")
-
-    def config(self) -> CatConfig:
-        kind = self.cb_kind.currentData()
-        try:
-            civ = int(self.ed_civ.text().strip() or "0", 16)
-        except ValueError:
-            civ = 0
-        try:
-            tcp = int(self.ed_tcp.text().strip() or "0")
-        except ValueError:
-            tcp = 0
-        name = self.cfg.name if (kind == self.cfg.kind) else ""
-        return CatConfig(kind=kind, protocol=self.cb_proto.currentData(),
-                         port=self.cb_port.currentData() or "", baud=self.cb_baud.currentData(),
-                         civ_addr=civ, rts=self.cb_rts.isChecked(),
-                         host=self.ed_host.text().strip() or "127.0.0.1", tcp_port=tcp, name=name,
-                         tune=self.cb_tune.isChecked())
-
-    def _say(self, ok: bool | None, text: str):
-        self.lb_status.setStyleSheet("" if ok is None else ("color:#070;" if ok else "color:#b00;"))
-        self.lb_status.setText(text)
-        self.lb_status.repaint()
-
-    def _test(self):
-        c = self.config()
-        if c.kind == "serial" and c.protocol == "civ" and not c.civ_addr:
-            self._say(False, "Enter the radio's CI-V address, or use Search")
-            return
-        self._say(None, "Asking the radio…")
-        rig = Rig(c)
-        try:
-            hz = rig.read_hz()
-        except CatError as e:
-            self._say(False, str(e))
-            return
-        finally:
-            rig.close()
-        self._say(True, f"The radio says {hz / 1e6:.6f} MHz")
-
-    def _find(self):
-        self.b_find.setEnabled(False)
-        self.b_test.setEnabled(False)
-        self.finder = CatFinder(self.ports, all_ports=True)
-        self.finder.progress.connect(lambda m: self._say(None, m))
-        self.finder.found.connect(self._found)
-        self.finder.start()
-
-    def _found(self, cfg, notes):
-        self.finder.wait(1000)
-        self.finder = None
-        self.b_find.setEnabled(True)
-        self.b_test.setEnabled(True)
-        if cfg is None:
-            self._say(False, "No radio answered." + ("\n" + "\n".join(notes) if notes else "")
-                      + "\nIs it on and plugged in? Is another program using its port?")
-            return
-        self.cfg = cfg
-        self._show_config(cfg)
-        self._kind_changed()
-        self._say(True, f"Found {cfg.describe()}. Press Save to use it.")
-
-    def done(self, r):
-        if self.finder is not None:
-            self.finder.cancel()
-            self.finder.wait(5000)
-        super().done(r)
-
-
 def default_log_file() -> Path:
     base = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.DocumentsLocation)
     return Path(base) / "SSTVMax" / "sstvmax_log.adi"
@@ -423,19 +106,6 @@ def default_log_file() -> Path:
 
 def log_file() -> Path:
     return Path(QSettings().value("log/file", "") or default_log_file())
-
-
-def default_pictures_dir() -> Path:
-    """Pictures\\SSTVMax: easy to find, and kept apart from the program so
-    uninstalling or upgrading never touches received pictures."""
-    base = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.PicturesLocation)
-    return Path(base) / "SSTVMax"
-
-
-def history_dir() -> Path:
-    d = Path(QSettings().value("rx/folder", "") or default_pictures_dir())
-    d.mkdir(parents=True, exist_ok=True)
-    return d
 
 
 class MainWindow(QMainWindow):
@@ -458,7 +128,6 @@ class MainWindow(QMainWindow):
         self._history_shown: str | None = None       # saved picture now in the Receive view
         self.cat_cfg = CatConfig.from_json(self.settings.value("cat/config", ""))
         self.cat: CatPoller | None = None
-        self._cat_finder: CatFinder | None = None
         self._cat_text = ""                          # last frequency CAT put in the Freq box
         self._scan_timer = QTimer(self)               # moves the transmit progress line
         self._scan_timer.setInterval(33)
@@ -472,7 +141,7 @@ class MainWindow(QMainWindow):
 
         central = QWidget()
         root = QVBoxLayout(central)
-        root.addWidget(self._build_radio_box())
+        self._build_menus()
 
         split = QSplitter(Qt.Orientation.Horizontal)
         split.addWidget(self._build_rx_box())
@@ -500,13 +169,10 @@ class MainWindow(QMainWindow):
         self.vsplit.setStretchFactor(1, 0)
         root.addWidget(self.vsplit, 1)
         self.setCentralWidget(central)
-        lb_about = QLabel('<a href="#">About</a>')
-        lb_about.setToolTip("Version, license and source code")
-        lb_about.linkActivated.connect(lambda _: self.show_about())
-        self.statusBar().addPermanentWidget(lb_about)
         self._restore_geometry()
+        self._update_title()
 
-        self.refresh_devices(first_time=True)
+        self._apply_audio_ptt()
         self._load_history()
         last = self.settings.value("tx/last_image", "")
         if last and Path(last).exists():
@@ -515,68 +181,30 @@ class MainWindow(QMainWindow):
         self.start_cat(tune=True)
 
     # ------------------------------------------------------------ layout
-    def _build_radio_box(self) -> QGroupBox:
-        box = QGroupBox("Radio")
-        g = QGridLayout(box)
-        self.cb_in, self.cb_out = QComboBox(), QComboBox()
-        self.cb_ptt, self.cb_port = QComboBox(), QComboBox()
-        self.cb_ptt.addItems(PTT_METHODS)
-        for cb in (self.cb_in, self.cb_out, self.cb_port):
-            cb.setMinimumWidth(140)
-            cb.setMinimumContentsLength(14)
-            cb.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
-        g.setVerticalSpacing(4)
-        g.addWidget(QLabel("Audio in"), 0, 0)
-        g.addWidget(self.cb_in, 0, 1)
-        g.addWidget(QLabel("Audio out"), 0, 2)
-        g.addWidget(self.cb_out, 0, 3)
-        g.addWidget(QLabel("PTT"), 1, 0)
-        ptt = QHBoxLayout()
-        ptt.addWidget(self.cb_ptt)
-        ptt.addWidget(QLabel("port"))
-        ptt.addWidget(self.cb_port, 1)
-        g.addLayout(ptt, 1, 1, 1, 3)
-        b_refresh = QPushButton("Refresh")
-        b_refresh.setToolTip("Look again for sound devices and serial ports")
-        b_refresh.clicked.connect(lambda: self.refresh_devices())
-        b_detect = QPushButton("Find my radio")
-        b_detect.setToolTip("Pick the devices that look like a radio's USB connection")
-        b_detect.clicked.connect(self.detect_radio)
-        g.addWidget(b_refresh, 0, 8)
-        g.addWidget(b_detect, 1, 8)
-        b_cat = QPushButton("CAT…")
-        b_cat.setToolTip("Read the frequency from the radio, so the Freq box follows the VFO")
-        b_cat.clicked.connect(self.cat_settings)
-        g.addWidget(b_cat, 0, 9)
-        self.ed_mycall, self.ed_mygrid = QLineEdit(), QLineEdit()
-        self.ed_mycall.setPlaceholderText("e.g. KC1VXV")
-        self.ed_mygrid.setPlaceholderText("e.g. FN42")
-        self.ed_mycall.setText(self.settings.value("op/call", ""))
-        self.ed_mygrid.setText(self.settings.value("op/grid", ""))
-        self.ed_mycall.textEdited.connect(lambda t: self._upper(self.ed_mycall, "op/call"))
-        self.ed_mygrid.textEdited.connect(lambda t: self._save_text(self.ed_mygrid, "op/grid"))
-        self.ed_mycall.setMaximumWidth(120)
-        self.ed_mygrid.setMaximumWidth(80)
-        g.addWidget(QLabel("My call"), 0, 4)
-        g.addWidget(self.ed_mycall, 0, 5)
-        g.addWidget(QLabel("My grid"), 0, 6)
-        g.addWidget(self.ed_mygrid, 0, 7)
-        self.cb_license = QComboBox()
-        self.cb_license.addItems(CLASSES)
-        self.cb_license.setCurrentText(self.settings.value("op/license", "General"))
-        self.cb_license.setToolTip("US license class: Transmit warns if the frequency is outside "
-                                   "your privileges. Choose “Not US” to turn the check off.")
-        self.cb_license.currentTextChanged.connect(self._license_changed)
-        g.addWidget(QLabel("License"), 1, 4)
-        g.addWidget(self.cb_license, 1, 5, 1, 3)
-        g.setColumnStretch(1, 1)
-        g.setColumnStretch(3, 1)
+    def _build_menus(self):
+        mb = self.menuBar()
+        m_file = mb.addMenu("&File")
+        a = m_file.addAction("&Settings…", self.open_settings)
+        a.setShortcut(QKeySequence("Ctrl+,"))
+        a.setMenuRole(QAction.MenuRole.PreferencesRole)          # Mac: SSTVMax > Settings…
+        m_file.addSeparator()
+        m_file.addAction("Open pictures folder", lambda: QDesktopServices.openUrl(
+            QUrl.fromLocalFile(str(history_dir()))))
+        m_file.addAction("Open log folder", lambda: QDesktopServices.openUrl(
+            QUrl.fromLocalFile(str(self._ensure_log_dir()))))
+        m_file.addSeparator()
+        a = m_file.addAction("E&xit", self.close)
+        a.setShortcut(QKeySequence("Ctrl+Q"))
+        a.setMenuRole(QAction.MenuRole.QuitRole)                 # Mac: SSTVMax > Quit
+        m_help = mb.addMenu("&Help")
+        m_help.addAction("How to use SSTVMax", lambda: QDesktopServices.openUrl(
+            QUrl(SOURCE_URL + "#using-sstvmax")))
+        a = m_help.addAction("About SSTVMax", self.show_about)
+        a.setMenuRole(QAction.MenuRole.AboutRole)                # Mac: SSTVMax > About
 
-        self.cb_in.currentIndexChanged.connect(self._input_changed)
-        self.cb_out.currentIndexChanged.connect(self._save_radio)
-        self.cb_ptt.currentIndexChanged.connect(self._save_radio)
-        self.cb_port.currentIndexChanged.connect(self._save_radio)
-        return box
+    def _update_title(self):
+        call = self.my_call
+        self.setWindowTitle(f"SSTVMax {__version__}" + (f" · {call}" if call else ""))
 
     def _build_rx_box(self) -> QGroupBox:
         box = QGroupBox("Receive")
@@ -618,23 +246,14 @@ class MainWindow(QMainWindow):
         b_audio.setToolTip("Save the last 5 minutes of receive audio as a WAV file\n"
                            "(handy when a picture didn't decode)")
         b_audio.clicked.connect(self.save_rx_audio)
-        b_folder = QPushButton("Open folder")
-        b_folder.setToolTip("Open the folder where received pictures are saved")
-        b_folder.clicked.connect(lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(history_dir()))))
-        b_change = QPushButton("Change…")
-        b_change.setToolTip("Choose where received pictures are saved")
-        b_change.clicked.connect(self.choose_pictures_folder)
-        self.lb_folder = ElidedLabel()
-        self.lb_folder.setStyleSheet("color:#666;")
-        self.lb_folder.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.b_folder = QPushButton("Open folder")
+        self.b_folder.clicked.connect(lambda: QDesktopServices.openUrl(
+            QUrl.fromLocalFile(str(history_dir()))))
         self._show_folder()
         row.addWidget(b_clear)
         row.addWidget(b_audio)
-        row.addSpacing(12)
-        row.addWidget(QLabel("Saved to:"))
-        row.addWidget(self.lb_folder, 1)
-        row.addWidget(b_folder)
-        row.addWidget(b_change)
+        row.addStretch(1)
+        row.addWidget(self.b_folder)
         v.addLayout(row)
         return box
 
@@ -672,7 +291,7 @@ class MainWindow(QMainWindow):
         self.cb_preset.setToolTip("Text to put on the picture. Each preset remembers your edits.")
         self.ed_top, self.ed_middle, self.ed_bottom = QLineEdit(), QLineEdit(), QLineEdit()
         tip = ("Placeholders: " + " ".join("{" + m + "}" for m in MACROS)
-               + "\n{DX_NAME}, {DX_QTH} and {DX_GRID} come from QRZ.com (QRZ… button)")
+               + "\n{DX_NAME}, {DX_QTH} and {DX_GRID} come from QRZ.com (Settings, QRZ.com tab)")
         for ed, where in ((self.ed_top, "Top"), (self.ed_middle, "Middle"),
                           (self.ed_bottom, "Bottom")):
             ed.setToolTip(tip if where != "Middle" else
@@ -776,8 +395,8 @@ class MainWindow(QMainWindow):
         self.cb_freq.setCurrentText(self._sstv_freq())
         self.cb_freq.setMinimumContentsLength(11)  # don't widen the window for "(listen only)"
         self.cb_freq.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
-        self.cb_freq.setToolTip("Dial frequency in MHz, USB (type any value). With CAT… set up "
-                                "it follows the radio by itself.")
+        self.cb_freq.setToolTip("Dial frequency in MHz, USB (type any value). With CAT set up "
+                                "(Settings) it follows the radio by itself.")
         self.cb_freq.currentTextChanged.connect(self._freq_changed)
         self.cb_freq.activated.connect(lambda _: self._freq_picked())          # from the list
         self.cb_freq.lineEdit().returnPressed.connect(self._freq_picked)        # typed + Enter
@@ -800,11 +419,6 @@ class MainWindow(QMainWindow):
         top.addWidget(QLabel("DX call"))
         top.addWidget(self.ed_dx)
         top.addWidget(self.lb_dx_info, 1)
-        b_qrz = QPushButton("QRZ…")
-        b_qrz.setToolTip("Your QRZ.com login, to look up the other station's name and location, "
-                         "and optional upload of each logged contact to your QRZ logbook")
-        b_qrz.clicked.connect(self.qrz_settings)
-        top.addWidget(b_qrz)
         h.addWidget(QLabel("RST sent"))
         h.addWidget(self.ed_rst_s)
         h.addWidget(QLabel("rcvd"))
@@ -814,6 +428,7 @@ class MainWindow(QMainWindow):
         h.addWidget(self.lb_band)
         self.lb_cat = QLabel()
         self.lb_cat.setVisible(False)
+        self.lb_cat.linkActivated.connect(lambda _: self.open_settings("CAT"))
         h.addWidget(self.lb_cat)
         h.addSpacing(8)
         h.addWidget(QLabel("Power W"))
@@ -853,8 +468,16 @@ class MainWindow(QMainWindow):
         self._update_overlay()
 
     @property
+    def my_call(self) -> str:
+        return self.settings.value("op/call", "").strip().upper()
+
+    @property
+    def my_grid(self) -> str:
+        return self.settings.value("op/grid", "").strip()
+
+    @property
     def license_class(self) -> str:
-        return self.cb_license.currentText()
+        return self.settings.value("op/license", "General")
 
     def _fill_freqs(self):
         cur = self.cb_freq.currentText()
@@ -873,8 +496,7 @@ class MainWindow(QMainWindow):
                 self.cb_freq.setCurrentText(cur)
         self.cb_freq.blockSignals(False)
 
-    def _license_changed(self, cls: str):
-        self.settings.setValue("op/license", cls)
+    def _license_changed(self):
         self._fill_freqs()
         self._freq_changed(self.cb_freq.currentText())
 
@@ -923,7 +545,7 @@ class MainWindow(QMainWindow):
         return r == QMessageBox.StandardButton.Yes
 
     def _check_station_id(self, text: str) -> bool:
-        call = self.ed_mycall.text().strip().upper()
+        call = self.my_call
         if call and call in text.upper():
             return True
         why = ("“My call” is empty, so your call won't be on the picture."
@@ -937,23 +559,22 @@ class MainWindow(QMainWindow):
 
     def first_run_check(self):
         """On first run (no call saved yet), ask for call, grid and license class."""
-        if self.ed_mycall.text().strip():
+        if self.my_call:
             return
-        d = StationDialog(self, "", self.ed_mygrid.text(), self.license_class)
+        d = StationDialog(self, "", self.my_grid, self.license_class)
         if d.exec() == QDialog.DialogCode.Accepted:
-            self.ed_mycall.setText(d.ed_call.text().strip().upper())
-            self.ed_mygrid.setText(d.ed_grid.text().strip())
-            self.settings.setValue("op/call", self.ed_mycall.text())
-            self.settings.setValue("op/grid", self.ed_mygrid.text())
-            self.cb_license.setCurrentText(d.cb_cls.currentText())
-            self._update_overlay()
+            self.settings.setValue("op/call", d.ed_call.text().strip().upper())
+            self.settings.setValue("op/grid", d.ed_grid.text().strip())
+            self.settings.setValue("op/license", d.cb_cls.currentText())
+            self._update_title()
+            self._license_changed()
 
     def _macro_values(self) -> dict:
         get = lambda name: getattr(self, name).text().strip() if hasattr(self, name) else ""
         freq = parse_mhz(self.cb_freq.currentText()) if hasattr(self, "cb_freq") else None
         return {
-            "MY_CALL": get("ed_mycall").upper(),
-            "MY_GRID": get("ed_mygrid"),
+            "MY_CALL": self.my_call,
+            "MY_GRID": self.my_grid,
             "DX_CALL": get("ed_dx").upper(),
             "DX_NAME": self.dx_info.name if self.dx_info else "",
             "DX_QTH": self.dx_info.qth if self.dx_info else "",
@@ -1004,29 +625,37 @@ class MainWindow(QMainWindow):
             self._qrz = QrzClient(user, pw)
         return self._qrz
 
-    def qrz_settings(self):
-        d = QrzDialog(self, self.settings.value("qrz/user", ""),
-                      unprotect(self.settings.value("qrz/pass", "")),
-                      unprotect(self.settings.value("qrz/logbook_key", "")),
-                      self.settings.value("qrz/upload", False, type=bool))
+    def open_settings(self, tab: str | None = None):
+        if self.tx is not None:
+            self.statusBar().showMessage("Settings can wait until the transmission ends", 5000)
+            return
+        self.stop_cat()                           # free the port for Test / Search
+        d = SettingsDialog(self, self.cat_cfg, tab)
         if d.exec() != QDialog.DialogCode.Accepted:
+            self.start_cat()
             return
-        self._qrz = None
-        if d.removed:
-            for k in ("qrz/pass", "qrz/logbook_key"):
-                forget(self.settings.value(k, ""))
-            for k in ("qrz/user", "qrz/pass", "qrz/logbook_key", "qrz/upload"):
-                self.settings.remove(k)
+        ch = d.changed
+        self._apply_audio_ptt(restart_rx="radio/audio_in" in ch)
+        if "op/license" in ch:
+            self._license_changed()
+        if ch & {"rx/folder"}:
+            self._show_folder()
+            self.history.clear()
+            self._load_history()
+        if "qrz" in ch:
+            self._qrz = None
             self._set_dx_info(None)
-            self.statusBar().showMessage("QRZ login removed from this computer", 8000)
-            return
-        self.settings.setValue("qrz/user", d.ed_user.text().strip())
-        self.settings.setValue("qrz/pass", protect(d.ed_pass.text(), "qrz/pass"))
-        key = d.ed_key.text().strip()
-        self.settings.setValue("qrz/logbook_key", protect(key, "qrz/logbook_key"))
-        self.settings.setValue("qrz/upload", bool(key) and d.cb_upload.isChecked())
-        if looks_like_call(self.ed_dx.text()):
-            self._qrz_lookup()
+            if looks_like_call(self.ed_dx.text()) and self._qrz_client() is not None:
+                self._qrz_lookup()
+        cfg = d.cat_config()
+        if cfg != self.cat_cfg:
+            self.set_cat(cfg)
+        else:
+            self.start_cat()
+        self._update_title()
+        self._update_overlay()
+        if ch:
+            self.statusBar().showMessage("Settings saved", 4000)
 
     def _qrz_logbook(self) -> QrzLogbook | None:
         if not self.settings.value("qrz/upload", False, type=bool):
@@ -1167,7 +796,7 @@ class MainWindow(QMainWindow):
         q = Qso(call=call, time_on=self.qso_start or now, time_off=now,
                 freq_mhz=parse_mhz(self.cb_freq.currentText()), sstv_mode=self.tx_mode.name,
                 rst_sent=self.ed_rst_s.text().strip(), rst_rcvd=self.ed_rst_r.text().strip(),
-                my_call=self.ed_mycall.text().strip().upper(), my_grid=self.ed_mygrid.text().strip(),
+                my_call=self.my_call, my_grid=self.my_grid,
                 tx_pwr=self._power())
         if self.dx_info and self.dx_info.call == call:
             q.name, q.qth, q.grid = self.dx_info.full_name, self.dx_info.qth, self.dx_info.grid
@@ -1231,102 +860,23 @@ class MainWindow(QMainWindow):
         self.tx_view.set_image(self.tx_image)
 
     # ------------------------------------------------------------ devices
-    @staticmethod
-    def _select_data(cb: QComboBox, value) -> bool:
-        i = cb.findData(value)
-        if i >= 0:
-            cb.setCurrentIndex(i)
-        return i >= 0
+    _select_data = staticmethod(select_data)
+    _select_text = staticmethod(select_text)
 
-    @staticmethod
-    def _select_text(cb: QComboBox, text: str) -> bool:
-        i = cb.findText(text)
-        if i >= 0:
-            cb.setCurrentIndex(i)
-        return i >= 0
-
-    def refresh_devices(self, first_time: bool = False):
+    def _audio_device(self, inputs: bool):
+        """The chosen sound device (Settings, Audio & PTT): the saved one if it's
+        plugged in, else one that looks like a radio, else the first."""
         ins, outs = list_audio_devices()
-        ports = list_serial_ports()
-        self._loading = True
-        for cb, items in ((self.cb_in, ins), (self.cb_out, outs)):
-            cb.blockSignals(True)
-            cb.clear()
-            for d in items:
-                cb.addItem(d.name, d.index)
-            cb.blockSignals(False)
-        self.cb_port.blockSignals(True)
-        self.cb_port.clear()
-        self.cb_port.addItem("(none)", "")
-        for p in ports:
-            self.cb_port.addItem(str(p), p.device)
-        self.cb_port.blockSignals(False)
+        key = "radio/audio_in" if inputs else "radio/audio_out"
+        return pick_device(ins if inputs else outs, self.settings.value(key, ""))
 
+    def _apply_audio_ptt(self, restart_rx: bool = True):
         s = self.settings
-        found_in = self._select_text(self.cb_in, s.value("radio/audio_in", ""))
-        found_out = self._select_text(self.cb_out, s.value("radio/audio_out", ""))
-        self._select_text(self.cb_ptt, s.value("radio/ptt", "RTS"))
-        saved_port = s.value("radio/port", "")
-        found_port = bool(saved_port) and self._select_data(self.cb_port, saved_port)
-        if first_time and not (found_in and found_out and found_port):
-            self.detect_radio(quiet=True)
-        self._loading = False
-        self._save_radio()
-        if not first_time:
+        self.ptt.method = s.value("radio/ptt", "RTS")
+        saved = s.value("radio/port") if s.contains("radio/port") else None
+        self.ptt.port = pick_port(list_serial_ports(), saved) or None
+        if restart_rx or self.rx is None:
             self.start_rx()
-
-    def detect_radio(self, quiet: bool = False):
-        ins, outs = list_audio_devices()
-        ports = list_serial_ports()
-        a_in, a_out, port = guess_radio_audio(ins), guess_radio_audio(outs), guess_ptt_port(ports)
-        if a_in:
-            self._select_data(self.cb_in, a_in.index)
-        if a_out:
-            self._select_data(self.cb_out, a_out.index)
-        if port:
-            self._select_data(self.cb_port, port.device)
-        found = [x for x in (a_in and f"input: {a_in.name}", a_out and f"output: {a_out.name}",
-                             port and f"PTT port: {port}") if x]
-        self._save_radio()
-        if not quiet and self._cat_finder is None and self.tx is None:
-            if self.cat is not None and self.cat.connected:
-                found.append(f"CAT: {self.cat_cfg.describe()}")
-            else:
-                # look for CAT too (radio-like ports only), then report everything
-                self.stop_cat()
-                self._detect_found = found
-                f = self._cat_finder = CatFinder(ports)
-                f.progress.connect(lambda m: self.statusBar().showMessage("Find my radio: " + m))
-                f.found.connect(self._detect_cat_found)
-                f.start()
-                return
-        self._report_detect(found, quiet)
-
-    def _detect_cat_found(self, cfg, notes):
-        self._cat_finder.wait(1000)
-        self._cat_finder = None
-        found = self._detect_found
-        if cfg is not None:
-            self.set_cat(cfg)
-            found.append(f"CAT: {cfg.describe()}")
-        else:
-            found.append("CAT: no radio answered" + (f" ({'; '.join(notes)})" if notes else "")
-                         + ". The CAT… button has more choices.")
-            self.start_cat()                     # whatever was set before
-        self.statusBar().clearMessage()
-        self._report_detect(found, quiet=False)
-
-    def _report_detect(self, found: list, quiet: bool):
-        if not quiet:
-            if found:
-                QMessageBox.information(self, "Find my radio",
-                                        "Picked the devices that look like your radio:\n\n"
-                                        + "\n".join(found)
-                                        + "\n\nCheck them, then press Tune to test PTT and audio.")
-            else:
-                QMessageBox.warning(self, "Find my radio",
-                                    "Didn't recognise a radio. Is it switched on and plugged in by "
-                                    "USB? Choose the devices by hand, or press Refresh and try again.")
 
     # ------------------------------------------------------------ CAT
     def start_cat(self, tune: bool = False):
@@ -1356,20 +906,12 @@ class MainWindow(QMainWindow):
         self.settings.setValue("cat/config", cfg.to_json())
         self.start_cat(tune=True)
 
-    def cat_settings(self):
-        if self._cat_finder is not None:
-            return
-        self.stop_cat()                           # free the port for Test / Search
-        d = CatDialog(self, self.cat_cfg, list_serial_ports())
-        if d.exec() == QDialog.DialogCode.Accepted:
-            self.set_cat(d.config())
-        else:
-            self.start_cat()
-
     def _cat_show(self, ok: bool | None, msg: str):
         color = {True: "#090", False: "#c33", None: "#888"}[ok]
-        self.lb_cat.setText(f"<span style='color:{color}'>●</span> CAT")
-        self.lb_cat.setToolTip(("Following the radio: " if ok else "") + msg)
+        self.lb_cat.setText(f"<a href='#' style='text-decoration:none; color:palette(text)'>"
+                            f"<span style='color:{color}'>●</span> CAT</a>")
+        self.lb_cat.setToolTip(("Following the radio: " if ok else "") + msg
+                               + "\nClick for the CAT settings")
 
     def _cat_tuned(self, ok: bool, hz: int, msg: str):
         where = self._mhz_text(hz)
@@ -1396,34 +938,17 @@ class MainWindow(QMainWindow):
         if self.cb_freq.currentText() != text:
             self.cb_freq.setCurrentText(text)
 
-    def _save_radio(self, *_):
-        if getattr(self, "_loading", False):
-            return
-        s = self.settings
-        s.setValue("radio/audio_in", self.cb_in.currentText())
-        s.setValue("radio/audio_out", self.cb_out.currentText())
-        s.setValue("radio/ptt", self.cb_ptt.currentText())
-        s.setValue("radio/port", self.cb_port.currentData() or "")
-        self.ptt.method = self.cb_ptt.currentText()
-        self.ptt.port = self.cb_port.currentData() or None
-        self.cb_port.setEnabled(self.ptt.needs_port)
-
-    def _input_changed(self, *_):
-        self._save_radio()
-        if not getattr(self, "_loading", False):
-            self.start_rx()
-
     # ------------------------------------------------------------ receive
     def start_rx(self):
         if self.rx is not None:
             self.rx.stop()
             self.rx.wait(2000)
             self.rx = None
-        idx = self.cb_in.currentData()
-        if idx is None:
-            self.statusBar().showMessage("No audio input selected")
+        dev = self._audio_device(inputs=True)
+        if dev is None:
+            self.statusBar().showMessage("No audio input: choose one in Settings, Audio & PTT")
             return
-        self.rx = RxWorker(idx)
+        self.rx = RxWorker(dev.index)
         self.rx.waterfall_row.connect(self.waterfall.add_row)
         self.rx.level.connect(self.meter.set_level)
         self.rx.progress.connect(self._rx_progress)
@@ -1433,7 +958,7 @@ class MainWindow(QMainWindow):
         self.rx.recent_audio.connect(self._rx_audio_ready)
         self.rx.error.connect(lambda m: self.statusBar().showMessage(m))
         self.rx.start()
-        self.statusBar().showMessage(f"Listening on {self.cb_in.currentText()}", 5000)
+        self.statusBar().showMessage(f"Listening on {dev.name}", 5000)
 
     def _describe(self, r, started_by: str = "VIS") -> str:
         how = "" if started_by == "VIS" else "   (no header heard: started from sync)"
@@ -1454,8 +979,9 @@ class MainWindow(QMainWindow):
         self._remember_sstv_freq()
         try:
             r.image.save(base.with_suffix(".png"))
-            wavfile.write(base.with_suffix(".wav"), ev.rate,
-                          (np.clip(ev.audio, -1, 1) * 32767).astype(np.int16))
+            if self.settings.value("rx/save_audio", False, type=bool):
+                wavfile.write(base.with_suffix(".wav"), ev.rate,
+                              (np.clip(ev.audio, -1, 1) * 32767).astype(np.int16))
             self._add_history(base.with_suffix(".png"), front=True)
             saved = f"   saved {base.name}.png"
         except OSError as e:
@@ -1494,16 +1020,8 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(f"Saved {len(audio) / RX_RATE:.0f} s of audio: {path}", 10000)
 
     def _show_folder(self):
-        self.lb_folder.setText(str(history_dir()))
-
-    def choose_pictures_folder(self):
-        d = QFileDialog.getExistingDirectory(self, "Save received pictures in", str(history_dir()))
-        if not d:
-            return
-        self.settings.setValue("rx/folder", d)
-        self._show_folder()
-        self.history.clear()
-        self._load_history()
+        self.b_folder.setToolTip(f"Open the folder where received pictures are saved:\n"
+                                 f"{history_dir()}\n(change it in Settings, Pictures)")
 
     def clear_rx(self):
         self._show_rx(None)
@@ -1618,14 +1136,20 @@ class MainWindow(QMainWindow):
         if self.tx is not None:
             return
         if self.ptt.needs_port and not self.ptt.port:
-            QMessageBox.warning(self, "PTT", "Choose a PTT port first (or set PTT to VOX or None).")
+            QMessageBox.warning(self, "PTT", "Choose a PTT port first in Settings, Audio & PTT "
+                                "(or set PTT to VOX or None).")
             return
         if self.rx is not None:
             self.rx.paused = True
         self._remember_sstv_freq()
         if self.cat is not None:
             self.cat.pause()                      # frees the port, in case PTT shares it
-        self.tx = TxWorker(audio, self.cb_out.currentData(), self.ptt, gain=self._gain())
+        out = self._audio_device(inputs=False)
+        if out is None:
+            QMessageBox.warning(self, "Audio out", "No audio output: choose one in Settings, "
+                                "Audio & PTT.")
+            return
+        self.tx = TxWorker(audio, out.index, self.ptt, gain=self._gain())
         self.tx.progress.connect(lambda f: self.tx_progress.setValue(int(f * 1000)))
         self.tx.done.connect(self._tx_done)
         self.tx.playing.connect(self._tx_playing)
@@ -1706,9 +1230,6 @@ class MainWindow(QMainWindow):
             self.rx.stop()
             self.rx.wait(2000)
         self.stop_cat()
-        if self._cat_finder is not None:
-            self._cat_finder.cancel()
-            self._cat_finder.wait(5000)
         for w in list(self._qrz_workers):       # let a logbook upload finish
             w.wait(11000)
         super().closeEvent(e)
