@@ -200,9 +200,12 @@ Build the Mac app yourself with `packaging/build-mac.sh` (venv active). It write
 
 ## Releasing
 
-Bump `__version__` in `src/sstvmax/__init__.py` and `version` in `pyproject.toml`, commit,
+Bump `__version__` in `src/sstvmax/__init__.py` and `version` in `pyproject.toml`, add a
+`## <version>` entry to `CHANGELOG.md` saying what changed in plain words, commit,
 then `git tag v<version> && git push --tags`. GitHub Actions tests, builds the Windows
 installer and the Mac disk image, self-tests both packaged apps, and publishes one Release with both.
+The release page starts with that version's CHANGELOG entry; a tag without one fails before
+the builds start.
 
 ## License
 
